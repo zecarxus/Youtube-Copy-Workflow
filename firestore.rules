@@ -1,0 +1,345 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Helpers
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == userId;
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isBoundedStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidPrivacy(val) {
+      return val in ['private', 'unlisted', 'public'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'youtubeChannelId', 'youtubeChannelTitle',
+        'youtubeChannelThumb', 'defaultPrivacy', 'confirmedFirstUpload',
+        'isPaused', 'dailyScheduleEnabled', 'dailyScheduleHour',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'youtubeChannelId', 'youtubeChannelTitle',
+        'youtubeChannelThumb', 'defaultPrivacy', 'confirmedFirstUpload',
+        'isPaused', 'dailyScheduleEnabled', 'dailyScheduleHour',
+        'createdAt', 'updatedAt'
+      ])
+      && data.uid == userId
+      && isValidId(data.uid)
+      && isBoundedStr(data.email, 256)
+      && isBoundedStr(data.displayName, 120)
+      && isBoundedStr(data.youtubeChannelId, 128)
+      && isBoundedStr(data.youtubeChannelTitle, 200)
+      && isBoundedStr(data.youtubeChannelThumb, 500)
+      && isValidPrivacy(data.defaultPrivacy)
+      && data.confirmedFirstUpload is bool
+      && data.isPaused is bool
+      && data.dailyScheduleEnabled is bool
+      && data.dailyScheduleHour is int
+      && data.dailyScheduleHour >= 0
+      && data.dailyScheduleHour <= 23
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidInstagramProfile(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'username', 'displayLabel', 'archiveStatus',
+        'missingMetadataCount', 'totalDiscovered', 'uploadedCount',
+        'failedCount', 'pendingCount', 'lastImportSummary',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'username', 'displayLabel', 'archiveStatus',
+        'missingMetadataCount', 'totalDiscovered', 'uploadedCount',
+        'failedCount', 'pendingCount', 'lastImportSummary',
+        'createdAt', 'updatedAt'
+      ])
+      && data.ownerId == userId
+      && isValidId(data.ownerId)
+      && isNonEmptyStr(data.username, 64)
+      && isNonEmptyStr(data.displayLabel, 80)
+      && data.archiveStatus in ['empty', 'partial', 'complete']
+      && data.missingMetadataCount is int && data.missingMetadataCount >= 0
+      && data.totalDiscovered is int && data.totalDiscovered >= 0
+      && data.uploadedCount is int && data.uploadedCount >= 0
+      && data.failedCount is int && data.failedCount >= 0
+      && data.pendingCount is int && data.pendingCount >= 0
+      && isBoundedStr(data.lastImportSummary, 500)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidArchivedVideo(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'profileId', 'profileUsername', 'sourceId', 'fileHash',
+        'originalFilename', 'mimeType', 'fileSize', 'durationSec', 'width',
+        'height', 'isShort', 'originalUploadDate', 'originalTimestampMs',
+        'dateSource', 'metadataComplete', 'caption', 'youtubeTitle',
+        'youtubeDescription', 'privacyStatus', 'status', 'retryCount',
+        'lastError', 'resumableUri', 'uploadedBytes', 'youtubeVideoId',
+        'youtubeUrl', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'profileId', 'profileUsername', 'sourceId', 'fileHash',
+        'originalFilename', 'mimeType', 'fileSize', 'durationSec', 'width',
+        'height', 'isShort', 'originalUploadDate', 'originalTimestampMs',
+        'dateSource', 'metadataComplete', 'caption', 'youtubeTitle',
+        'youtubeDescription', 'privacyStatus', 'status', 'retryCount',
+        'lastError', 'resumableUri', 'uploadedBytes', 'youtubeVideoId',
+        'youtubeUrl', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerId == userId
+      && isValidId(data.ownerId)
+      && isValidId(data.profileId)
+      && isNonEmptyStr(data.profileUsername, 64)
+      && isNonEmptyStr(data.sourceId, 256)
+      && isNonEmptyStr(data.fileHash, 128)
+      && isNonEmptyStr(data.originalFilename, 256)
+      && isNonEmptyStr(data.mimeType, 64)
+      && data.fileSize is int && data.fileSize >= 0
+      && (data.durationSec is int || data.durationSec is float) && data.durationSec >= 0
+      && data.width is int && data.width >= 0
+      && data.height is int && data.height >= 0
+      && data.isShort is bool
+      && isBoundedStr(data.originalUploadDate, 64)
+      && data.originalTimestampMs is int && data.originalTimestampMs >= 0
+      && data.dateSource in ['instagram_json', 'file_mtime', 'filename_parsed', 'manual_fallback']
+      && data.metadataComplete is bool
+      && isBoundedStr(data.caption, 5000)
+      && isNonEmptyStr(data.youtubeTitle, 100)
+      && isBoundedStr(data.youtubeDescription, 5000)
+      && isValidPrivacy(data.privacyStatus)
+      && data.status in ['queued', 'uploading', 'uploaded', 'failed', 'skipped_duplicate']
+      && data.retryCount is int && data.retryCount >= 0
+      && isBoundedStr(data.lastError, 1000)
+      && isBoundedStr(data.resumableUri, 2048)
+      && data.uploadedBytes is int && data.uploadedBytes >= 0
+      && isBoundedStr(data.youtubeVideoId, 64)
+      && isBoundedStr(data.youtubeUrl, 256)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTransferLog(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'sessionId', 'videoId', 'profileUsername', 'level',
+        'eventType', 'message', 'details', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'sessionId', 'videoId', 'profileUsername', 'level',
+        'eventType', 'message', 'details', 'createdAt'
+      ])
+      && data.ownerId == userId
+      && isValidId(data.ownerId)
+      && isBoundedStr(data.sessionId, 128)
+      && isBoundedStr(data.videoId, 128)
+      && isBoundedStr(data.profileUsername, 64)
+      && data.level in ['info', 'success', 'warning', 'error']
+      && isNonEmptyStr(data.eventType, 64)
+      && isNonEmptyStr(data.message, 1000)
+      && isBoundedStr(data.details, 2000)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidTransferSession(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'status', 'resultsSummary', 'videoIds',
+        'successCount', 'failureCount', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'status', 'resultsSummary', 'videoIds',
+        'successCount', 'failureCount', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerId == userId
+      && isValidId(data.ownerId)
+      && data.status in ['running', 'completed', 'partial', 'failed', 'paused']
+      && isBoundedStr(data.resultsSummary, 2000)
+      && data.videoIds is list
+      && data.videoIds.size() <= 10
+      && (data.videoIds.size() == 0 || (data.videoIds[0] is string && data.videoIds[0].size() <= 128))
+      && data.successCount is int && data.successCount >= 0
+      && data.failureCount is int && data.failureCount >= 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Match Rules
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['youtubeChannelId', 'youtubeChannelTitle', 'youtubeChannelThumb', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['defaultPrivacy', 'confirmedFirstUpload', 'isPaused', 'dailyScheduleEnabled', 'dailyScheduleHour', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // Instagram Profiles Subcollection
+      match /profiles/{profileId} {
+        allow get: if isValidId(userId) && isValidId(profileId) && isOwner(userId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(profileId)
+          && isOwner(userId)
+          && isValidInstagramProfile(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(profileId)
+          && isOwner(userId)
+          && isValidInstagramProfile(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayLabel', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['archiveStatus', 'missingMetadataCount', 'totalDiscovered', 'uploadedCount', 'failedCount', 'pendingCount', 'lastImportSummary', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(profileId) && isOwner(userId) && parentUserExists(userId);
+      }
+
+      // Archived Videos Subcollection
+      match /videos/{videoId} {
+        allow get: if isValidId(userId) && isValidId(videoId) && isOwner(userId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(videoId)
+          && isOwner(userId)
+          && isValidArchivedVideo(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && exists(/databases/$(database)/documents/users/$(userId)/profiles/$(incoming().profileId));
+
+        allow update: if isValidId(userId)
+          && isValidId(videoId)
+          && isOwner(userId)
+          && isValidArchivedVideo(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().profileId == existing().profileId
+          && incoming().sourceId == existing().sourceId
+          && incoming().fileHash == existing().fileHash
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status != 'uploaded'
+          && parentUserExists(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['youtubeTitle', 'youtubeDescription', 'privacyStatus', 'caption', 'originalUploadDate', 'originalTimestampMs', 'dateSource', 'metadataComplete', 'isShort', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'retryCount', 'lastError', 'resumableUri', 'uploadedBytes', 'youtubeVideoId', 'youtubeUrl', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(videoId) && isOwner(userId) && existing().status != 'uploaded' && parentUserExists(userId);
+      }
+
+      // Transfer Logs Subcollection (Append-Only)
+      match /logs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(logId)
+          && isOwner(userId)
+          && isValidTransferLog(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // Transfer Sessions Subcollection
+      match /sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId) && parentUserExists(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidTransferSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidTransferSession(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status in ['running', 'paused']
+          && parentUserExists(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resultsSummary', 'videoIds', 'successCount', 'failureCount', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+  }
+}

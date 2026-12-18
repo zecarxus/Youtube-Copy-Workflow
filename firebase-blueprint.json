@@ -1,0 +1,137 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user account and YouTube migration preferences",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "youtubeChannelId": { "type": "string", "maxLength": 128 },
+        "youtubeChannelTitle": { "type": "string", "maxLength": 200 },
+        "youtubeChannelThumb": { "type": "string", "maxLength": 500 },
+        "defaultPrivacy": { "type": "string", "enum": ["private", "unlisted", "public"] },
+        "confirmedFirstUpload": { "type": "boolean" },
+        "isPaused": { "type": "boolean" },
+        "dailyScheduleEnabled": { "type": "boolean" },
+        "dailyScheduleHour": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "defaultPrivacy", "confirmedFirstUpload", "isPaused", "dailyScheduleEnabled", "dailyScheduleHour", "createdAt", "updatedAt"]
+    },
+    "InstagramProfile": {
+      "title": "InstagramProfile",
+      "description": "An Instagram archive source profile such as @ralphanimations or @venomx.blox",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "displayLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "archiveStatus": { "type": "string", "enum": ["empty", "partial", "complete"] },
+        "missingMetadataCount": { "type": "integer" },
+        "totalDiscovered": { "type": "integer" },
+        "uploadedCount": { "type": "integer" },
+        "failedCount": { "type": "integer" },
+        "pendingCount": { "type": "integer" },
+        "lastImportSummary": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "username", "displayLabel", "archiveStatus", "missingMetadataCount", "totalDiscovered", "uploadedCount", "failedCount", "pendingCount", "createdAt", "updatedAt"]
+    },
+    "ArchivedVideo": {
+      "title": "ArchivedVideo",
+      "description": "A chronological video entry extracted from an Instagram archive or manual upload",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "fileHash": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "originalFilename": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "fileSize": { "type": "integer" },
+        "durationSec": { "type": "number" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "isShort": { "type": "boolean" },
+        "originalUploadDate": { "type": "string", "maxLength": 64 },
+        "originalTimestampMs": { "type": "integer" },
+        "dateSource": { "type": "string", "enum": ["instagram_json", "file_mtime", "filename_parsed", "manual_fallback"] },
+        "metadataComplete": { "type": "boolean" },
+        "caption": { "type": "string", "maxLength": 5000 },
+        "youtubeTitle": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "youtubeDescription": { "type": "string", "maxLength": 5000 },
+        "privacyStatus": { "type": "string", "enum": ["private", "unlisted", "public"] },
+        "status": { "type": "string", "enum": ["queued", "uploading", "uploaded", "failed", "skipped_duplicate"] },
+        "retryCount": { "type": "integer" },
+        "lastError": { "type": "string", "maxLength": 1000 },
+        "resumableUri": { "type": "string", "maxLength": 2048 },
+        "uploadedBytes": { "type": "integer" },
+        "youtubeVideoId": { "type": "string", "maxLength": 64 },
+        "youtubeUrl": { "type": "string", "maxLength": 256 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "profileId", "profileUsername", "sourceId", "fileHash", "originalFilename", "mimeType", "fileSize", "durationSec", "width", "height", "isShort", "originalUploadDate", "originalTimestampMs", "dateSource", "metadataComplete", "caption", "youtubeTitle", "youtubeDescription", "privacyStatus", "status", "retryCount", "lastError", "resumableUri", "uploadedBytes", "youtubeVideoId", "youtubeUrl", "createdAt", "updatedAt"]
+    },
+    "TransferLog": {
+      "title": "TransferLog",
+      "description": "Immutable audit and error log entry for archive imports and YouTube transfers",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "videoId": { "type": "string", "maxLength": 128 },
+        "profileUsername": { "type": "string", "maxLength": 64 },
+        "level": { "type": "string", "enum": ["info", "success", "warning", "error"] },
+        "eventType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "sessionId", "videoId", "profileUsername", "level", "eventType", "message", "details", "createdAt"]
+    },
+    "TransferSession": {
+      "title": "TransferSession",
+      "description": "Record of a CONTINUE TRANSFER execution session across both profiles",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["running", "completed", "partial", "failed", "paused"] },
+        "resultsSummary": { "type": "string", "maxLength": 2000 },
+        "videoIds": { "type": "array" },
+        "successCount": { "type": "integer" },
+        "failureCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "status", "resultsSummary", "videoIds", "successCount", "failureCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User workspace account, YouTube channel metadata, and transfer settings"
+    },
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/InstagramProfile" },
+      "description": "Instagram archive source profiles belonging to the user"
+    },
+    "/users/{userId}/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/ArchivedVideo" },
+      "description": "Chronologically ordered videos discovered for each Instagram profile"
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/TransferLog" },
+      "description": "Persistent transfer history and error logs"
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/TransferSession" },
+      "description": "Daily CONTINUE TRANSFER session records"
+    }
+  }
+}

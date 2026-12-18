@@ -1,0 +1,6 @@
+{
+  "name": "ChronicleVault",
+  "description": "Chronological Instagram-to-YouTube archive migration workspace for @ralphanimations and @venomx.blox.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
