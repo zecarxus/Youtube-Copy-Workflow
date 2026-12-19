@@ -2,10 +2,15 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  Bell,
   CalendarOff,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Cloud,
+  Copy,
   Edit2,
   Edit3,
   Globe,
@@ -15,10 +20,12 @@ import {
   Plus,
   RefreshCw,
   Shuffle,
+  Sun,
   TrendingUp,
   Upload,
   X,
   Youtube,
+  Zap,
 } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
@@ -77,6 +84,10 @@ interface DashboardViewProps {
   onConnectYouTube: (forceAccountSelect?: boolean) => void;
   onReconcileYouTube?: () => void;
   onMarkNextUploaded?: (item: PreviewTransferItem) => Promise<void>;
+  manualMarkedCount?: number;
+  hasLastManualUndo?: boolean;
+  onUndoLastManualMark?: () => void;
+  onReviewManualUploads?: () => void;
   onContinueTransfer: () => void;
   onRescoutLive?: () => void;
   onChangeBatchMode: (mode: 'single_alternating' | 'pair') => void;
@@ -91,11 +102,24 @@ interface DashboardViewProps {
   onNavigateTab: (tab: 'archives' | 'queue' | 'logs') => void;
   scheduleMinute: number;
   lastAutoRunDate: string;
+  lastAutoRunSummary?: string;
+  lastAutoRunAt?: string;
+  autoRetryInfo?: { attempt: number; nextRetryAtMs: number; reason: string } | null;
+  autoAlertsEnabled?: boolean;
+  keepAwakeEnabled?: boolean;
   uploadedTodayCount?: number;
   timingAdvice: UploadTimingAdvice;
   isAnalyzingTiming?: boolean;
-  onChangeDailySchedule: (enabled: boolean, hour: number, minute: number) => void;
+  onChangeDailySchedule: (
+    enabled: boolean,
+    hour: number,
+    minute: number,
+    confirmChannel?: boolean,
+  ) => void;
   onToggleSkipToday?: () => void;
+  onToggleAutoAlerts?: () => void;
+  onToggleKeepAwake?: () => void;
+  onRunAutoNow?: () => void;
   onAnalyzeBestTime?: () => void;
 }
 
@@ -145,6 +169,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onConnectYouTube,
   onReconcileYouTube,
   onMarkNextUploaded,
+  manualMarkedCount = 0,
+  hasLastManualUndo = false,
+  onUndoLastManualMark,
+  onReviewManualUploads,
   onContinueTransfer,
   onRescoutLive,
   onChangeBatchMode,
@@ -159,11 +187,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTab,
   scheduleMinute,
   lastAutoRunDate,
+  lastAutoRunSummary = '',
+  lastAutoRunAt = '',
+  autoRetryInfo = null,
+  autoAlertsEnabled = false,
+  keepAwakeEnabled = false,
   uploadedTodayCount = 0,
   timingAdvice,
   isAnalyzingTiming = false,
   onChangeDailySchedule,
   onToggleSkipToday,
+  onToggleAutoAlerts,
+  onToggleKeepAwake,
+  onRunAutoNow,
   onAnalyzeBestTime,
 }) => {
   const [showAddChannel, setShowAddChannel] = useState(false);
@@ -175,8 +211,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [draftUsername, setDraftUsername] = useState('');
   const [savingProfileId, setSavingProfileId] = useState<string | null>(null);
   const [markingId, setMarkingId] = useState<string | null>(null);
+  const [confirmMarkItem, setConfirmMarkItem] = useState<PreviewTransferItem | null>(null);
   const [previewItem, setPreviewItem] = useState<PreviewTransferItem | null>(null);
   const [hoveredHour, setHoveredHour] = useState<HourlyEngagementPoint | null>(null);
+  const [showCloudGuide, setShowCloudGuide] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [shuffleTick, setShuffleTick] = useState(false);
   const [, setClockTick] = useState(0);
 
@@ -225,6 +264,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setMarkingId(item.id);
     try {
       await onMarkNextUploaded(item);
+      setConfirmMarkItem(null);
       if (previewItem?.id === item.id) {
         setPreviewItem(null);
       }
@@ -281,15 +321,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     alreadyRanToday,
   );
   const autoReadyWarning =
-    userAccount.dailyScheduleEnabled && !hasYouTubeToken
-      ? 'Connect YouTube so today’s scheduled upload can run automatically.'
-      : userAccount.dailyScheduleEnabled && youtubeTokenExpiresInMin > 0 && youtubeTokenExpiresInMin <= 10
-        ? `YouTube login expires in ~${youtubeTokenExpiresInMin}m — tap Switch or reconnect before your upload window.`
-        : userAccount.dailyScheduleEnabled && userAccount.isPaused
-          ? 'Queue is paused — resume transfers to allow auto-upload.'
-          : userAccount.dailyScheduleEnabled && totalRemaining === 0 && !canRescoutLive
-            ? 'Queue is empty — add an Apify key or select videos from your device.'
-            : null;
+    userAccount.dailyScheduleEnabled && !userAccount.confirmedFirstUpload
+      ? 'Tap Upload Now once to confirm your YouTube channel — daily auto-upload stays paused until your first upload is confirmed.'
+      : userAccount.dailyScheduleEnabled && !hasYouTubeToken
+        ? 'Connect YouTube so today’s scheduled upload can run automatically.'
+        : userAccount.dailyScheduleEnabled && youtubeTokenExpiresInMin > 0 && youtubeTokenExpiresInMin <= 10
+          ? `YouTube login expires in ~${youtubeTokenExpiresInMin}m — tap Switch or reconnect before your upload window.`
+          : userAccount.dailyScheduleEnabled && userAccount.isPaused
+            ? 'Queue is paused — resume transfers to allow auto-upload.'
+            : userAccount.dailyScheduleEnabled && totalRemaining === 0 && !canRescoutLive
+              ? 'Queue is empty — add an Apify key or select videos from your device.'
+              : null;
 
   return (
     <div className="space-y-8">
@@ -401,7 +443,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
-            <span>{totalUploaded} uploaded to YouTube</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span>{totalUploaded} uploaded to YouTube</span>
+              {manualMarkedCount > 0 && onReviewManualUploads && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={onReviewManualUploads}
+                    className="text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    {manualMarkedCount} marked manually (Review / Undo)
+                  </button>
+                </>
+              )}
+            </div>
             <span>
               {totalRemaining} remaining across {profiles.length} channel
               {profiles.length === 1 ? '' : 's'}
@@ -607,9 +663,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
 
         {youtubeSyncNotice && (
-          <div className="p-3 rounded-xl bg-emerald-950/35 border border-emerald-800/60 flex items-center gap-2.5 text-xs text-emerald-200">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>{youtubeSyncNotice}</span>
+          <div className="p-3 rounded-xl bg-emerald-950/35 border border-emerald-800/60 flex flex-wrap items-center justify-between gap-2.5 text-xs text-emerald-200">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="break-words">{youtubeSyncNotice}</span>
+            </div>
+            {hasLastManualUndo && onUndoLastManualMark && (
+              <button
+                type="button"
+                onClick={onUndoLastManualMark}
+                className="px-3 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer shrink-0"
+              >
+                Undo
+              </button>
+            )}
           </div>
         )}
 
@@ -739,7 +806,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0E1420] hover:bg-slate-800 border border-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin' : ''}`} />
-                <span>{isSyncingLive ? 'Syncing...' : 'Quick Sync'}</span>
+                <span>{isSyncingLive ? 'Syncing...' : 'Quick Sync (20/ch)'}</span>
               </button>
             )}
           </div>
@@ -828,7 +895,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <button
                           type="button"
                           disabled={isTransferring || isMarkingThis}
-                          onClick={() => void handleMarkItemUploaded(item)}
+                          onClick={() => setConfirmMarkItem(item)}
                           className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-emerald-200 bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-800/70 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                         >
                           <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -874,7 +941,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               )}
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Automatically uploads {dailyGoal} reel{dailyGoal === 1 ? '' : 's'} daily while this app stays open.
+              Uploads {dailyGoal} reel{dailyGoal === 1 ? '' : 's'} daily with automatic retry (up to 3 attempts).
               {alreadyRanToday ? ' Done or skipped for today — resumes tomorrow.' : ''}
             </p>
           </div>
@@ -895,6 +962,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               className="min-h-[38px] px-3 py-1.5 bg-[#080C14] border border-slate-700 rounded-lg text-xs font-mono text-slate-100 focus:outline-none focus:border-rose-500 cursor-pointer tabular-nums"
             />
 
+            {onRunAutoNow && (
+              <button
+                type="button"
+                disabled={isTransferring || isSyncingLive || isConnectingYouTube}
+                onClick={onRunAutoNow}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-200 bg-rose-950/50 hover:bg-rose-900/60 border border-rose-800/70 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Zap className="w-3.5 h-3.5 text-rose-400" />
+                <span>Run Now</span>
+              </button>
+            )}
+
             {onToggleSkipToday && userAccount.dailyScheduleEnabled && (
               <button
                 type="button"
@@ -913,6 +992,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   !userAccount.dailyScheduleEnabled,
                   selectedHour,
                   scheduleMinute,
+                  !userAccount.dailyScheduleEnabled && hasYouTubeToken && !userAccount.confirmedFirstUpload,
                 )
               }
               className={`min-h-[38px] px-4 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
@@ -926,23 +1006,188 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
+        {/* Readiness Checklist & Browser Reliability Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-800/70 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 tabular-nums">
+            <span className={`inline-flex items-center gap-1.5 ${hasYouTubeToken ? 'text-emerald-300' : 'text-amber-300'}`}>
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {hasYouTubeToken
+                  ? `YouTube (~${youtubeTokenExpiresInMin}m left)`
+                  : 'YouTube sign-in needed'}
+              </span>
+            </span>
+            <span className={`inline-flex items-center gap-1.5 ${totalRemaining > 0 || canRescoutLive ? 'text-emerald-300' : 'text-amber-300'}`}>
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {totalRemaining > 0
+                  ? `${totalRemaining} reels cached`
+                  : canRescoutLive
+                    ? 'Auto-sync ready'
+                    : 'Queue empty'}
+              </span>
+            </span>
+            <span className={`inline-flex items-center gap-1.5 ${userAccount.confirmedFirstUpload ? 'text-emerald-300' : 'text-amber-300'}`}>
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {userAccount.confirmedFirstUpload ? 'Channel confirmed' : 'Confirm channel'}
+              </span>
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onToggleAutoAlerts && (
+              <button
+                type="button"
+                onClick={onToggleAutoAlerts}
+                className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                  autoAlertsEnabled
+                    ? 'bg-sky-950/50 border-sky-700/80 text-sky-200'
+                    : 'bg-[#080C14] hover:bg-slate-800 border-slate-800 text-slate-300'
+                }`}
+              >
+                <Bell className="w-3 h-3" />
+                <span>{autoAlertsEnabled ? 'Alerts: ON' : 'Alerts: OFF'}</span>
+              </button>
+            )}
+
+            {onToggleKeepAwake && (
+              <button
+                type="button"
+                onClick={onToggleKeepAwake}
+                className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                  keepAwakeEnabled
+                    ? 'bg-emerald-950/50 border-emerald-700/80 text-emerald-200'
+                    : 'bg-[#080C14] hover:bg-slate-800 border-slate-800 text-slate-300'
+                }`}
+              >
+                <Sun className="w-3 h-3" />
+                <span>{keepAwakeEnabled ? 'Keep Awake: ON' : 'Keep Awake'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {autoRetryInfo && (
+          <div className="p-3 rounded-xl bg-sky-950/35 border border-sky-800/60 flex items-center gap-2 text-xs text-sky-200">
+            <RefreshCw className="w-4 h-4 text-sky-400 shrink-0 animate-spin" />
+            <span>{autoRetryInfo.reason}</span>
+          </div>
+        )}
+
+        {lastAutoRunSummary && !autoRetryInfo && (
+          <div className="text-[11px] text-slate-400 tabular-nums">
+            Last run{lastAutoRunAt ? ` (${lastAutoRunAt})` : ''}:{' '}
+            <span className="text-slate-200">{lastAutoRunSummary}</span>
+          </div>
+        )}
+
         {autoReadyWarning && (
           <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span>{autoReadyWarning}</span>
             </div>
-            {!hasYouTubeToken && (
-              <button
-                type="button"
-                onClick={() => onConnectYouTube(false)}
-                className="px-3 py-1 bg-amber-900/60 hover:bg-amber-900 border border-amber-700 rounded-lg font-medium text-amber-100 cursor-pointer"
-              >
-                Connect Now
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              {!userAccount.confirmedFirstUpload && hasYouTubeToken && (
+                <button
+                  type="button"
+                  onClick={() => onChangeDailySchedule(true, selectedHour, scheduleMinute, true)}
+                  className="px-3 py-1 bg-emerald-700 hover:bg-emerald-600 rounded-lg font-medium text-white cursor-pointer"
+                >
+                  Confirm &amp; Enable
+                </button>
+              )}
+              {!hasYouTubeToken && (
+                <button
+                  type="button"
+                  onClick={() => onConnectYouTube(false)}
+                  className="px-3 py-1 bg-amber-900/60 hover:bg-amber-900 border border-amber-700 rounded-lg font-medium text-amber-100 cursor-pointer"
+                >
+                  Connect Now
+                </button>
+              )}
+            </div>
           </div>
         )}
+
+        {/* Collapsible 24/7 Cloud Mode (GitHub Actions) */}
+        <div className="rounded-xl bg-[#080C14] border border-slate-800/80 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowCloudGuide((v) => !v)}
+            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-900/60 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Cloud className="w-4 h-4 text-sky-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-100">
+                  Want 100% hands-free uploads even when your phone is closed?
+                </p>
+                <p className="text-[11px] text-slate-400 truncate">
+                  Free 24/7 GitHub Actions cloud scheduler is built into your repo — no tab or sign-in refresh needed.
+                </p>
+              </div>
+            </div>
+            {showCloudGuide ? (
+              <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {showCloudGuide && (
+            <div className="px-4 pb-4 pt-2 border-t border-slate-800/70 space-y-3 text-xs text-slate-300 leading-relaxed">
+              <p className="text-slate-400">
+                Browser auto-upload can only run while a tab stays open (and Google browser logins expire after ~60 minutes). Your repo includes a free cloud runner (<span className="font-mono text-slate-200">daily-auto-upload.yml</span>) that runs every day on GitHub’s servers even when you’re completely offline.
+              </p>
+
+              <div className="space-y-1.5">
+                <p className="font-semibold text-slate-200">Add these 5 secrets in GitHub → Settings → Secrets and variables → Actions:</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {['APIFY_API_TOKEN', 'IG_CHANNELS', 'YT_CLIENT_ID', 'YT_CLIENT_SECRET', 'YT_REFRESH_TOKEN'].map((name) => (
+                    <code
+                      key={name}
+                      className="px-2 py-1 bg-[#0E1420] border border-slate-800 rounded-md font-mono text-[11px] text-sky-300"
+                    >
+                      {name}
+                    </code>
+                  ))}
+                </div>
+              </div>
+
+              {profiles.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-[#0E1420] border border-slate-800 rounded-lg">
+                  <div className="min-w-0 text-[11px]">
+                    <span className="text-slate-400">Your </span>
+                    <span className="font-mono text-slate-200">IG_CHANNELS</span>
+                    <span className="text-slate-400"> value: </span>
+                    <code className="font-mono text-emerald-300 break-all">
+                      {profiles.map((p) => p.username).join(',')}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = profiles.map((p) => p.username).join(',');
+                      void navigator.clipboard?.writeText(val);
+                      setCopiedKey('ig_channels');
+                      window.setTimeout(() => setCopiedKey(null), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-md cursor-pointer shrink-0"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>{copiedKey === 'ig_channels' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-400">
+                It caches reels between days (uses zero extra Apify credits until your pool runs low), skips duplicates automatically, refreshes expired links 1-by-1, and stays safely paused until you add those 5 secrets. Once added, trigger a test from GitHub → <span className="text-slate-200 font-medium">Actions → Daily Auto-Upload to YouTube → Run workflow</span>.
+              </p>
+            </div>
+          )}
+        </div>
 
         {/* Interactive 24-Hour Best-Time Bar Chart */}
         <div className="pt-5 border-t border-slate-800/75 space-y-4">
@@ -1282,7 +1527,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   disabled={markingId === previewItem.id}
-                  onClick={() => void handleMarkItemUploaded(previewItem)}
+                  onClick={() => setConfirmMarkItem(previewItem)}
                   className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-emerald-200 bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-800/70 rounded-lg cursor-pointer disabled:opacity-50"
                 >
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -1303,6 +1548,83 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <span>Edit Metadata</span>
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm "Already on YT" Modal */}
+      {confirmMarkItem && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => {
+            if (!markingId) setConfirmMarkItem(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-[#0E1420] border border-slate-700 rounded-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+              <h3 className="text-sm font-bold text-slate-50">
+                Mark as Already on YouTube?
+              </h3>
+              <button
+                type="button"
+                disabled={Boolean(markingId)}
+                onClick={() => setConfirmMarkItem(null)}
+                className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                aria-label="Cancel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <VideoThumbnail
+                  thumbnailUrl={confirmMarkItem.thumbnailUrl}
+                  youtubeVideoId={confirmMarkItem.youtubeVideoId}
+                  fileHash={confirmMarkItem.fileHash}
+                  hasLocalBlob={!confirmMarkItem.isLiveRemote && storedHashSet.has(confirmMarkItem.fileHash)}
+                  alt={confirmMarkItem.youtubeTitle}
+                  className="w-16 h-24 rounded-lg shrink-0"
+                />
+                <div className="min-w-0 space-y-1">
+                  <p className="text-xs text-slate-400 tabular-nums">
+                    @{confirmMarkItem.profileUsername} · {confirmMarkItem.originalUploadDate.slice(0, 10)}
+                  </p>
+                  <p className="text-sm font-semibold text-slate-100 line-clamp-2">
+                    {confirmMarkItem.youtubeTitle}
+                  </p>
+                  {(confirmMarkItem.caption || confirmMarkItem.youtubeDescription) && (
+                    <p className="text-xs text-slate-400 line-clamp-2">
+                      {confirmMarkItem.caption || confirmMarkItem.youtubeDescription}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                This moves the reel out of your Queue so it won’t upload automatically. If you tap this by mistake, you can move it back anytime from <span className="text-slate-200 font-medium">Queue → Manual</span>.
+              </p>
+            </div>
+            <div className="px-5 py-3.5 border-t border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(markingId)}
+                onClick={() => setConfirmMarkItem(null)}
+                className="min-h-[38px] px-3.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(markingId)}
+                onClick={() => void handleMarkItemUploaded(confirmMarkItem)}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{markingId === confirmMarkItem.id ? 'Saving...' : 'Confirm Already on YT'}</span>
+              </button>
             </div>
           </div>
         </div>

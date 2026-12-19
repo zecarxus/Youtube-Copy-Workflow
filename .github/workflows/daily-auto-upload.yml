@@ -1,0 +1,41 @@
+name: Daily Auto-Upload to YouTube
+
+on:
+  schedule:
+    # Runs daily at 13:00 UTC (adjust to match your best time).
+    - cron: '0 13 * * *'
+  workflow_dispatch:
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Restore reel cache & upload history
+        uses: actions/cache@v4
+        with:
+          path: data
+          key: chroniclevault-auto-upload-v1-${{ github.run_id }}
+          restore-keys: |
+            chroniclevault-auto-upload-v1-
+
+      - name: Run daily auto-upload
+        env:
+          APIFY_API_TOKEN: ${{ secrets.APIFY_API_TOKEN }}
+          IG_CHANNELS: ${{ secrets.IG_CHANNELS }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          DAILY_COUNT: ${{ vars.DAILY_COUNT || '2' }}
+          PRIVACY_STATUS: ${{ vars.PRIVACY_STATUS || 'private' }}
+          SELECTION_MODE: ${{ vars.SELECTION_MODE || 'random' }}
+          SYNC_LIMIT: ${{ vars.SYNC_LIMIT || '20' }}
+        run: node scripts/auto-upload.mjs

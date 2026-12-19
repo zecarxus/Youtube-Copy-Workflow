@@ -288,14 +288,24 @@ service cloud.firestore {
           && incoming().fileHash == existing().fileHash
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && existing().status != 'uploaded'
+          && (
+            existing().status != 'uploaded' ||
+            (existing().status == 'uploaded' && existing().youtubeVideoId == '' && existing().youtubeUrl == '')
+          )
           && parentUserExists(userId)
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['youtubeTitle', 'youtubeDescription', 'privacyStatus', 'caption', 'originalUploadDate', 'originalTimestampMs', 'dateSource', 'metadataComplete', 'isShort', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'retryCount', 'lastError', 'resumableUri', 'uploadedBytes', 'youtubeVideoId', 'youtubeUrl', 'updatedAt'])
           );
 
-        allow delete: if isValidId(userId) && isValidId(videoId) && isOwner(userId) && existing().status != 'uploaded' && parentUserExists(userId);
+        allow delete: if isValidId(userId)
+          && isValidId(videoId)
+          && isOwner(userId)
+          && (
+            existing().status != 'uploaded' ||
+            (existing().status == 'uploaded' && existing().youtubeVideoId == '' && existing().youtubeUrl == '')
+          )
+          && parentUserExists(userId);
       }
 
       // Transfer Logs Subcollection (Append-Only)

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -9,8 +9,10 @@ import {
   Edit3,
   Globe,
   Lock,
+  RotateCcw,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   ArchivedVideo,
@@ -28,9 +30,11 @@ interface QueueViewProps {
   videos: ArchivedVideo[];
   liveReels: LiveDiscoveredReel[];
   storedHashSet: Set<string>;
+  filterRequest?: { status: string; nonce: number } | null;
   onEditVideo: (video: ArchivedVideo) => void;
   onDeleteVideo: (video: ArchivedVideo) => Promise<void>;
   onMarkUploaded: (target: QueueMarkUploadedTarget) => Promise<void>;
+  onRestoreUploaded?: (video: ArchivedVideo) => Promise<void>;
   onOpenImport: (profileId: string) => void;
 }
 
@@ -87,9 +91,11 @@ export const QueueView: React.FC<QueueViewProps> = ({
   videos,
   liveReels,
   storedHashSet,
+  filterRequest = null,
   onEditVideo,
   onDeleteVideo,
   onMarkUploaded,
+  onRestoreUploaded,
   onOpenImport,
 }) => {
   const [profileFilter, setProfileFilter] = useState<string>('all');
@@ -97,7 +103,16 @@ export const QueueView: React.FC<QueueViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [markingId, setMarkingId] = useState<string | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [confirmMarkItem, setConfirmMarkItem] = useState<UnifiedQueueItem | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (filterRequest?.status) {
+      setStatusFilter(filterRequest.status);
+    }
+  }, [filterRequest?.nonce, filterRequest?.status]);
 
   const unifiedItems = useMemo<UnifiedQueueItem[]>(() => {
     const knownSourceIds = new Set(videos.map((v) => v.sourceId));
@@ -157,12 +172,25 @@ export const QueueView: React.FC<QueueViewProps> = ({
     );
   }, [videos, liveReels]);
 
+  const manualMarkedCount = useMemo(
+    () =>
+      unifiedItems.filter(
+        (item) =>
+          item.status === 'uploaded' && !item.youtubeVideoId && !item.youtubeUrl,
+      ).length,
+    [unifiedItems],
+  );
+
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return unifiedItems.filter((item) => {
       if (profileFilter !== 'all' && item.profileId !== profileFilter) return false;
       if (statusFilter === 'ready') {
         if (item.status !== 'queued' && item.status !== 'synced' && item.status !== 'uploading') {
+          return false;
+        }
+      } else if (statusFilter === 'manual') {
+        if (item.status !== 'uploaded' || item.youtubeVideoId || item.youtubeUrl) {
           return false;
         }
       } else if (statusFilter !== 'all' && item.status !== statusFilter) {
@@ -178,8 +206,11 @@ export const QueueView: React.FC<QueueViewProps> = ({
 
   const handleDelete = async (video: ArchivedVideo) => {
     setDeletingId(video.id);
+    setActionError(null);
     try {
       await onDeleteVideo(video);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Could not delete video.');
     } finally {
       setDeletingId(null);
     }
@@ -187,14 +218,33 @@ export const QueueView: React.FC<QueueViewProps> = ({
 
   const handleMarkItemUploaded = async (item: UnifiedQueueItem) => {
     setMarkingId(item.id);
+    setActionError(null);
     try {
       if (item.kind === 'local') {
         await onMarkUploaded({ kind: 'local', video: item.video });
       } else {
         await onMarkUploaded({ kind: 'live', reel: item.reel });
       }
+      setConfirmMarkItem(null);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Could not mark video as uploaded.');
     } finally {
       setMarkingId(null);
+    }
+  };
+
+  const handleRestoreItem = async (video: ArchivedVideo) => {
+    if (!onRestoreUploaded) return;
+    setRestoringId(video.id);
+    setActionError(null);
+    try {
+      await onRestoreUploaded(video);
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error ? err.message : 'Could not move video back to Queue.',
+      );
+    } finally {
+      setRestoringId(null);
     }
   };
 
@@ -258,6 +308,9 @@ export const QueueView: React.FC<QueueViewProps> = ({
               { id: 'ready', label: 'Ready' },
               { id: 'failed', label: 'Failed' },
               { id: 'uploaded', label: 'Uploaded' },
+              ...(manualMarkedCount > 0 || statusFilter === 'manual'
+                ? [{ id: 'manual', label: `Manual (${manualMarkedCount})` }]
+                : []),
             ].map((st) => (
               <button
                 key={st.id}
@@ -287,6 +340,29 @@ export const QueueView: React.FC<QueueViewProps> = ({
           />
         </div>
       </div>
+
+      {actionError && (
+        <div className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-800/70 text-xs text-rose-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="break-words">{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="p-1 text-rose-300 hover:text-white rounded cursor-pointer shrink-0"
+            aria-label="Dismiss error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {manualMarkedCount > 0 && (statusFilter === 'uploaded' || statusFilter === 'manual') && (
+        <div className="p-3.5 rounded-xl bg-amber-950/35 border border-amber-800/60 text-xs text-amber-200 leading-relaxed">
+          {manualMarkedCount} reel{manualMarkedCount === 1 ? ' was' : 's were'} marked <span className="font-semibold">Already on YT</span> manually (no YouTube upload link recorded). Tap <span className="font-semibold">Move Back</span> on any reel that wasn’t uploaded yet to remove it from Uploaded.
+        </div>
+      )}
 
       {/* Queue List / Table */}
       <div className="bg-[#0E1420] border border-slate-800/80 rounded-2xl overflow-hidden">
@@ -377,11 +453,11 @@ export const QueueView: React.FC<QueueViewProps> = ({
                                 <ArrowUpRight className="w-3 h-3" />
                               </a>
                             ) : (
-                              <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
-                                <CheckCircle2 className="w-3 h-3" />
-                                Uploaded
-                              </span>
-                            )
+                                <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Marked manually
+                                </span>
+                              )
                           ) : item.status === 'failed' ? (
                             <span className="inline-flex items-center gap-1 text-rose-400 font-medium">
                               <AlertTriangle className="w-3 h-3" />
@@ -413,13 +489,28 @@ export const QueueView: React.FC<QueueViewProps> = ({
                         <button
                           type="button"
                           disabled={markingId === item.id}
-                          onClick={() => void handleMarkItemUploaded(item)}
+                          onClick={() => setConfirmMarkItem(item)}
                           className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-200 bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-800/70 rounded-xl cursor-pointer disabled:opacity-50"
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>{markingId === item.id ? 'Saving...' : 'Mark Uploaded'}</span>
                         </button>
                       )}
+                      {isUploaded &&
+                        item.kind === 'local' &&
+                        !item.youtubeVideoId &&
+                        !item.youtubeUrl &&
+                        onRestoreUploaded && (
+                          <button
+                            type="button"
+                            disabled={restoringId === item.id}
+                            onClick={() => void handleRestoreItem(item.video)}
+                            className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-200 bg-amber-950/50 hover:bg-amber-900/60 border border-amber-800/70 rounded-xl cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>{restoringId === item.id ? 'Moving...' : 'Move Back'}</span>
+                          </button>
+                        )}
                       {item.kind === 'local' && (
                         <button
                           type="button"
@@ -548,9 +639,9 @@ export const QueueView: React.FC<QueueViewProps> = ({
                                 <ArrowUpRight className="w-3 h-3" />
                               </a>
                             ) : (
-                              <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                              <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Uploaded</span>
+                                <span>Marked manually</span>
                               </span>
                             )
                           ) : item.status === 'failed' ? (
@@ -576,7 +667,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                               <button
                                 type="button"
                                 disabled={markingId === item.id}
-                                onClick={() => void handleMarkItemUploaded(item)}
+                                onClick={() => setConfirmMarkItem(item)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-200 bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-800/70 rounded-lg cursor-pointer disabled:opacity-50"
                                 title="Already uploaded on YouTube — mark complete so it won't re-upload"
                               >
@@ -584,6 +675,22 @@ export const QueueView: React.FC<QueueViewProps> = ({
                                 <span>{markingId === item.id ? 'Saving...' : 'Mark Uploaded'}</span>
                               </button>
                             )}
+                            {isUploaded &&
+                              item.kind === 'local' &&
+                              !item.youtubeVideoId &&
+                              !item.youtubeUrl &&
+                              onRestoreUploaded && (
+                                <button
+                                  type="button"
+                                  disabled={restoringId === item.id}
+                                  onClick={() => void handleRestoreItem(item.video)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-200 bg-amber-950/50 hover:bg-amber-900/60 border border-amber-800/70 rounded-lg cursor-pointer disabled:opacity-50"
+                                  title="Remove from Already Uploaded and move back to Queue"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>{restoringId === item.id ? 'Moving...' : 'Move Back'}</span>
+                                </button>
+                              )}
                             {item.kind === 'local' && (
                               <button
                                 type="button"
@@ -616,6 +723,83 @@ export const QueueView: React.FC<QueueViewProps> = ({
           </>
         )}
       </div>
+
+      {/* Confirm "Already on YT" Modal */}
+      {confirmMarkItem && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => {
+            if (!markingId) setConfirmMarkItem(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-[#0E1420] border border-slate-700 rounded-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+              <h3 className="text-sm font-bold text-slate-50">
+                Mark as Already on YouTube?
+              </h3>
+              <button
+                type="button"
+                disabled={Boolean(markingId)}
+                onClick={() => setConfirmMarkItem(null)}
+                className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                aria-label="Cancel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <VideoThumbnail
+                  thumbnailUrl={confirmMarkItem.thumbnailUrl}
+                  youtubeVideoId={confirmMarkItem.youtubeVideoId}
+                  fileHash={confirmMarkItem.fileHash}
+                  hasLocalBlob={Boolean(confirmMarkItem.fileHash && storedHashSet.has(confirmMarkItem.fileHash))}
+                  alt={confirmMarkItem.youtubeTitle}
+                  className="w-16 h-24 rounded-lg shrink-0"
+                />
+                <div className="min-w-0 space-y-1">
+                  <p className="text-xs text-slate-400 tabular-nums">
+                    @{confirmMarkItem.profileUsername} · {confirmMarkItem.originalUploadDate.slice(0, 10)}
+                  </p>
+                  <p className="text-sm font-semibold text-slate-100 line-clamp-2">
+                    {confirmMarkItem.youtubeTitle}
+                  </p>
+                  {confirmMarkItem.caption && (
+                    <p className="text-xs text-slate-400 line-clamp-2">
+                      {confirmMarkItem.caption}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                This moves the reel out of your Queue so it won’t upload automatically. You can always undo this later from the <span className="text-slate-200 font-medium">Manual</span> filter in Queue.
+              </p>
+            </div>
+            <div className="px-5 py-3.5 border-t border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(markingId)}
+                onClick={() => setConfirmMarkItem(null)}
+                className="min-h-[38px] px-3.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(markingId)}
+                onClick={() => void handleMarkItemUploaded(confirmMarkItem)}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{markingId === confirmMarkItem.id ? 'Saving...' : 'Confirm Already on YT'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -118,6 +118,15 @@ function AppWorkspace() {
   const [isConnectingYouTube, setIsConnectingYouTube] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [queueFilterRequest, setQueueFilterRequest] = useState<{
+    status: string;
+    nonce: number;
+  } | null>(null);
+  const [lastManualUndo, setLastManualUndo] = useState<{
+    videoId: string;
+    sourceId: string;
+    title: string;
+  } | null>(null);
   const [syncModalProfileId, setSyncModalProfileId] = useState<string | null>(null);
   const [editingVideo, setEditingVideo] = useState<ArchivedVideo | null>(null);
   const [pendingConfirmBatch, setPendingConfirmBatch] = useState<TransferCandidate[] | null>(null);
@@ -141,6 +150,29 @@ function AppWorkspace() {
   const [isAnalyzingTiming, setIsAnalyzingTiming] = useState(false);
   const [scheduleMinute, setScheduleMinute] = useState<number>(0);
   const [lastAutoRunDate, setLastAutoRunDate] = useState<string>('');
+  const [lastAutoRunSummary, setLastAutoRunSummary] = useState<string>('');
+  const [lastAutoRunAt, setLastAutoRunAt] = useState<string>('');
+  const [autoAlertsEnabled, setAutoAlertsEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('chroniclevault_auto_alerts') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [keepAwakeEnabled, setKeepAwakeEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('chroniclevault_keep_awake') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [autoRetryInfo, setAutoRetryInfo] = useState<{
+    attempt: number;
+    nextRetryAtMs: number;
+    reason: string;
+  } | null>(null);
+  const preAlertSentDateRef = useRef<string>('');
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const [isTransferring, setIsTransferring] = useState(false);
   const [activeUpload, setActiveUpload] = useState<{
@@ -760,12 +792,20 @@ function AppWorkspace() {
             const parsedSched = JSON.parse(schedRaw) as {
               minute?: number;
               lastRunDate?: string;
+              lastRunSummary?: string;
+              lastRunAt?: string;
             };
             if (typeof parsedSched.minute === 'number') {
               setScheduleMinute(parsedSched.minute);
             }
             if (typeof parsedSched.lastRunDate === 'string') {
               setLastAutoRunDate(parsedSched.lastRunDate);
+            }
+            if (typeof parsedSched.lastRunSummary === 'string') {
+              setLastAutoRunSummary(parsedSched.lastRunSummary);
+            }
+            if (typeof parsedSched.lastRunAt === 'string') {
+              setLastAutoRunAt(parsedSched.lastRunAt);
             }
           }
         } catch {
@@ -1506,8 +1546,15 @@ function AppWorkspace() {
   const executeTransferBatch = async (
     batch: TransferCandidate[],
     overrideToken?: string,
-  ) => {
-    if (!firebaseUser || !userAccount || batch.length === 0) return;
+  ): Promise<{
+    successCount: number;
+    failureCount: number;
+    authFailed: boolean;
+    quotaHit: boolean;
+  }> => {
+    if (!firebaseUser || !userAccount || batch.length === 0) {
+      return { successCount: 0, failureCount: 0, authFailed: false, quotaHit: false };
+    }
 
     setTransferBannerError(null);
     setLastSessionOutcomes(null);
@@ -1516,7 +1563,9 @@ function AppWorkspace() {
     let token = overrideToken ?? youtubeToken ?? getCachedYouTubeAccessToken();
     if (!token) {
       token = await handleConnectYouTube(false);
-      if (!token) return;
+      if (!token) {
+        return { successCount: 0, failureCount: 0, authFailed: true, quotaHit: false };
+      }
     }
 
     // Verify YouTube channel if not loaded yet
@@ -1527,13 +1576,18 @@ function AppWorkspace() {
         if (err instanceof YouTubeApiError && err.status === 401) {
           clearCachedYouTubeAccessToken();
           setYoutubeToken(null);
+          if (overrideToken) {
+            return { successCount: 0, failureCount: 1, authFailed: true, quotaHit: false };
+          }
           token = await handleConnectYouTube(false);
-          if (!token) return;
+          if (!token) {
+            return { successCount: 0, failureCount: 0, authFailed: true, quotaHit: false };
+          }
         } else {
           setTransferBannerError(
             err instanceof Error ? err.message : 'Could not verify connected YouTube channel.',
           );
-          return;
+          return { successCount: 0, failureCount: 1, authFailed: false, quotaHit: false };
         }
       }
     }
@@ -1548,6 +1602,8 @@ function AppWorkspace() {
     const processedVideoIds: string[] = [];
     let successCount = 0;
     let failureCount = 0;
+    let authFailed = false;
+    let quotaHit = false;
 
     for (const candidate of batch) {
       let video: ArchivedVideo | null = null;
@@ -1676,8 +1732,12 @@ function AppWorkspace() {
         const isAuth = err instanceof YouTubeApiError && err.status === 401;
 
         if (isAuth) {
+          authFailed = true;
           clearCachedYouTubeAccessToken();
           setYoutubeToken(null);
+        }
+        if (isQuota) {
+          quotaHit = true;
         }
 
         if (video) {
@@ -1773,6 +1833,7 @@ function AppWorkspace() {
       setTransferBannerError(outcomes[0].error);
     }
     setIsTransferring(false);
+    return { successCount, failureCount, authFailed, quotaHit };
   };
 
   const handleContinueTransfer = async () => {
@@ -1939,11 +2000,37 @@ function AppWorkspace() {
         );
         await refreshWorkspace(firebaseUser.uid);
       }
+      setLastManualUndo({
+        videoId: video.id,
+        sourceId: video.sourceId,
+        title: video.youtubeTitle,
+      });
       setYoutubeSyncNotice(`Marked "${video.youtubeTitle}" as already uploaded.`);
       return;
     }
 
     const { reel } = target;
+    try {
+      const undoKey = `chroniclevault_manual_undo_${firebaseUser.uid}`;
+      const existingRaw = window.localStorage.getItem(undoKey);
+      const parsed = existingRaw
+        ? (JSON.parse(existingRaw) as Record<string, LiveDiscoveredReel>)
+        : {};
+      parsed[reel.sourceId] = reel;
+      const keys = Object.keys(parsed);
+      if (keys.length > 100) {
+        const trimmed: Record<string, LiveDiscoveredReel> = {};
+        for (const k of keys.slice(keys.length - 100)) {
+          trimmed[k] = parsed[k];
+        }
+        window.localStorage.setItem(undoKey, JSON.stringify(trimmed));
+      } else {
+        window.localStorage.setItem(undoKey, JSON.stringify(parsed));
+      }
+    } catch {
+      // ignore localStorage quota errors
+    }
+
     const createdId = await createArchivedVideoRecord(firebaseUser.uid, {
       profileId: reel.profileId,
       profileUsername: reel.profileUsername,
@@ -1994,7 +2081,104 @@ function AppWorkspace() {
       );
       await refreshWorkspace(firebaseUser.uid);
     }
+    setLastManualUndo({
+      videoId: createdId,
+      sourceId: reel.sourceId,
+      title: reel.youtubeTitle,
+    });
     setYoutubeSyncNotice(`Marked "${reel.youtubeTitle}" as already uploaded.`);
+  };
+
+  const handleRestoreFromUploaded = async (video: ArchivedVideo) => {
+    if (!firebaseUser) return;
+    if (video.youtubeVideoId || video.youtubeUrl) {
+      throw new Error('This video was actually uploaded to YouTube and cannot be reverted.');
+    }
+
+    const isManualLiveMark = video.fileHash.startsWith('manual_');
+    let restoredToLive = false;
+
+    if (isManualLiveMark) {
+      await removeQueuedVideo(firebaseUser.uid, video.id);
+      let backupReel: LiveDiscoveredReel | null = null;
+      try {
+        const undoKey = `chroniclevault_manual_undo_${firebaseUser.uid}`;
+        const existingRaw = window.localStorage.getItem(undoKey);
+        if (existingRaw) {
+          const parsed = JSON.parse(existingRaw) as Record<string, LiveDiscoveredReel>;
+          if (parsed[video.sourceId]) {
+            backupReel = parsed[video.sourceId];
+            delete parsed[video.sourceId];
+            window.localStorage.setItem(undoKey, JSON.stringify(parsed));
+          }
+        }
+      } catch {
+        // ignore localStorage read errors
+      }
+      if (backupReel) {
+        setLiveReels((prev) => {
+          if (prev.some((r) => r.sourceId === backupReel!.sourceId)) return prev;
+          return [...prev, backupReel!].sort(
+            (a, b) =>
+              a.originalTimestampMs - b.originalTimestampMs ||
+              a.mediaId.localeCompare(b.mediaId),
+          );
+        });
+        restoredToLive = true;
+      }
+    } else {
+      await updateVideoTransferState(firebaseUser.uid, video.id, {
+        status: 'queued',
+        retryCount: 0,
+        lastError: '',
+        resumableUri: '',
+        uploadedBytes: 0,
+        youtubeVideoId: '',
+        youtubeUrl: '',
+      });
+    }
+
+    await addTransferLog(firebaseUser.uid, {
+      profileUsername: video.profileUsername,
+      videoId: video.id,
+      level: 'info',
+      eventType: 'restored_to_queue',
+      message: isManualLiveMark && !restoredToLive
+        ? `Removed "${video.youtubeTitle}" from Already Uploaded`
+        : `Moved "${video.youtubeTitle}" back to Queue`,
+    });
+
+    const snap = await refreshWorkspace(firebaseUser.uid);
+    const prof = snap.profiles.find((p) => p.id === video.profileId);
+    if (prof) {
+      await recalculateProfileStats(
+        firebaseUser.uid,
+        prof.id,
+        snap.videos.filter((v) => v.profileId === prof.id),
+        undefined,
+        prof.lastImportSummary,
+      );
+      await refreshWorkspace(firebaseUser.uid);
+    }
+
+    setLastManualUndo((prev) => (prev?.videoId === video.id ? null : prev));
+    setYoutubeSyncNotice(
+      isManualLiveMark && !restoredToLive
+        ? `Removed "${video.youtubeTitle}" from Already Uploaded. Run Sync Reels to add it back to your Queue.`
+        : `Moved "${video.youtubeTitle}" back to your Queue.`,
+    );
+  };
+
+  const handleUndoLastManualMark = async () => {
+    if (!lastManualUndo) return;
+    const match = videos.find(
+      (v) => v.id === lastManualUndo.videoId || v.sourceId === lastManualUndo.sourceId,
+    );
+    if (!match) {
+      setLastManualUndo(null);
+      return;
+    }
+    await handleRestoreFromUploaded(match);
   };
 
   const handleMarkNextUploaded = async (item: PreviewTransferItem) => {
@@ -2051,18 +2235,128 @@ function AppWorkspace() {
   );
 
   const persistScheduleMeta = useCallback(
-    (uid: string, minute: number, lastRunDate: string) => {
+    (
+      uid: string,
+      minute: number,
+      lastRunDate: string,
+      summary?: string,
+      runAt?: string,
+    ) => {
       try {
         window.localStorage.setItem(
           `chroniclevault_schedule_meta_${uid}`,
-          JSON.stringify({ minute, lastRunDate }),
+          JSON.stringify({
+            minute,
+            lastRunDate,
+            lastRunSummary: summary ?? lastAutoRunSummary,
+            lastRunAt: runAt ?? lastAutoRunAt,
+          }),
         );
       } catch {
         // ignore storage errors
       }
     },
-    [],
+    [lastAutoRunSummary, lastAutoRunAt],
   );
+
+  const sendBrowserAlert = useCallback(
+    (title: string, body: string) => {
+      if (!autoAlertsEnabled) return;
+      try {
+        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          new Notification(title, { body });
+        }
+      } catch {
+        // ignore notification errors on unsupported mobile contexts
+      }
+    },
+    [autoAlertsEnabled],
+  );
+
+  const handleToggleAutoAlerts = useCallback(async () => {
+    if (autoAlertsEnabled) {
+      setAutoAlertsEnabled(false);
+      try {
+        window.localStorage.setItem('chroniclevault_auto_alerts', '0');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setTransferBannerError('This browser does not support desktop/mobile alerts.');
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') {
+        setAutoAlertsEnabled(true);
+        window.localStorage.setItem('chroniclevault_auto_alerts', '1');
+        new Notification('ChronicleVault Alerts Active', {
+          body: 'You’ll be alerted before your scheduled upload if YouTube needs reconnecting, and when reels finish.',
+        });
+      } else {
+        setTransferBannerError('Notifications were blocked. Allow notifications in browser site settings to receive upload alerts.');
+      }
+    } catch {
+      setTransferBannerError('Could not enable notifications in this browser.');
+    }
+  }, [autoAlertsEnabled]);
+
+  const handleToggleKeepAwake = useCallback(() => {
+    const next = !keepAwakeEnabled;
+    setKeepAwakeEnabled(next);
+    try {
+      window.localStorage.setItem('chroniclevault_keep_awake', next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [keepAwakeEnabled]);
+
+  useEffect(() => {
+    const shouldHold =
+      keepAwakeEnabled && Boolean(userAccount?.dailyScheduleEnabled);
+    if (!shouldHold || typeof navigator === 'undefined' || !('wakeLock' in navigator)) {
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const acquire = async () => {
+      try {
+        const wl = (navigator as Navigator & {
+          wakeLock: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        }).wakeLock;
+        const sentinel = await wl.request('screen');
+        if (cancelled) {
+          void sentinel.release().catch(() => {});
+          return;
+        }
+        wakeLockRef.current = sentinel;
+      } catch {
+        // ignore wake lock rejection (e.g., low battery mode or hidden tab)
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !cancelled) {
+        void acquire();
+      }
+    };
+    void acquire();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [keepAwakeEnabled, userAccount?.dailyScheduleEnabled]);
 
   const uploadedTodayCount = useMemo(() => {
     const todayKey = getLocalDateKey();
@@ -2075,16 +2369,21 @@ function AppWorkspace() {
     if (!firebaseUser) return;
     const todayKey = getLocalDateKey();
     const nextRunDate = lastAutoRunDate === todayKey ? '' : todayKey;
+    setAutoRetryInfo(null);
     setLastAutoRunDate(nextRunDate);
     persistScheduleMeta(firebaseUser.uid, scheduleMinute, nextRunDate);
   }, [firebaseUser, lastAutoRunDate, scheduleMinute, persistScheduleMeta]);
 
   const handleChangeDailySchedule = useCallback(
-    async (enabled: boolean, hour: number, minute: number) => {
+    async (enabled: boolean, hour: number, minute: number, confirmChannel = false) => {
       if (!firebaseUser || !userAccount) return;
       const safeHour = Math.min(23, Math.max(0, Math.floor(hour)));
       const safeMinute = Math.min(59, Math.max(0, Math.floor(minute)));
+      const nextConfirmed = confirmChannel ? true : userAccount.confirmedFirstUpload;
       setScheduleMinute(safeMinute);
+      if (!enabled) {
+        setAutoRetryInfo(null);
+      }
       persistScheduleMeta(firebaseUser.uid, safeMinute, lastAutoRunDate);
       setUserAccount((prev) =>
         prev
@@ -2092,12 +2391,13 @@ function AppWorkspace() {
               ...prev,
               dailyScheduleEnabled: enabled,
               dailyScheduleHour: safeHour,
+              confirmedFirstUpload: nextConfirmed,
             }
           : prev,
       );
       await updateUserSettings(firebaseUser.uid, {
         defaultPrivacy: userAccount.defaultPrivacy,
-        confirmedFirstUpload: userAccount.confirmedFirstUpload,
+        confirmedFirstUpload: nextConfirmed,
         isPaused: userAccount.isPaused,
         dailyScheduleEnabled: enabled,
         dailyScheduleHour: safeHour,
@@ -2138,6 +2438,150 @@ function AppWorkspace() {
     }
   }, [firebaseUser, youtubeToken, videos, freshLiveReels]);
 
+  const runAutoUploadPipeline = useCallback(
+    async (
+      reason: 'scheduled' | 'retry' | 'manual',
+      attemptNumber = 1,
+    ) => {
+      if (!firebaseUser || !userAccount) return;
+      if (!navigator.onLine) {
+        if (reason === 'manual') {
+          setTransferBannerError('You appear to be offline. Reconnect and try again.');
+        }
+        return;
+      }
+      if (isTransferring || isSyncingLive || isConnectingYouTube) return;
+
+      let tok = youtubeToken ?? getCachedYouTubeAccessToken();
+      if (!tok && reason === 'manual') {
+        tok = await handleConnectYouTube(false);
+      }
+      if (!tok) {
+        if (reason !== 'manual') {
+          sendBrowserAlert(
+            'Auto-upload needs YouTube sign-in',
+            'Open ChronicleVault and tap Connect YouTube so today’s reels can upload.',
+          );
+        }
+        return;
+      }
+
+      const todayKey = getLocalDateKey();
+      const nowStamp = new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      let overrideFresh: LiveDiscoveredReel[] | undefined;
+      if (allEligibleCandidates.length === 0) {
+        if (!igApifyToken.trim() && !serverApifyConfigured) {
+          const msg = 'No queued reels and no Apify key saved.';
+          setLastAutoRunSummary(msg);
+          setLastAutoRunAt(nowStamp);
+          persistScheduleMeta(firebaseUser.uid, scheduleMinute, lastAutoRunDate, msg, nowStamp);
+          return;
+        }
+        const syncRes = await syncLiveInstagramProfiles(20);
+        if (syncRes.freshReels.length === 0) {
+          const msg = 'Auto-sync found 0 new reels.';
+          setLastAutoRunSummary(msg);
+          setLastAutoRunAt(nowStamp);
+          persistScheduleMeta(firebaseUser.uid, scheduleMinute, todayKey, msg, nowStamp);
+          return;
+        }
+        overrideFresh = syncRes.freshReels;
+      }
+
+      const batch = selectNextTransferBatch(overrideFresh);
+      if (batch.length === 0) return;
+
+      await addTransferLog(firebaseUser.uid, {
+        level: 'info',
+        eventType: 'auto_schedule_triggered',
+        message:
+          reason === 'retry'
+            ? `Auto-upload retry #${attemptNumber} started (${batch.length} reel${batch.length === 1 ? '' : 's'})`
+            : reason === 'manual'
+              ? `Manual auto-upload run started (${batch.length} reel${batch.length === 1 ? '' : 's'})`
+              : `Auto-upload started for scheduled daily window (${String(userAccount.dailyScheduleHour).padStart(2, '0')}:${String(scheduleMinute).padStart(2, '0')})`,
+      });
+
+      const outcome = await executeTransferBatch(batch, tok);
+      if (outcome.successCount > 0) {
+        const msg =
+          outcome.failureCount > 0
+            ? `Uploaded ${outcome.successCount} reel(s), ${outcome.failureCount} failed (queued for next run).`
+            : `Uploaded ${outcome.successCount} reel${outcome.successCount === 1 ? '' : 's'} automatically.`;
+        setAutoRetryInfo(null);
+        setLastAutoRunDate(todayKey);
+        setLastAutoRunSummary(msg);
+        setLastAutoRunAt(nowStamp);
+        persistScheduleMeta(firebaseUser.uid, scheduleMinute, todayKey, msg, nowStamp);
+        sendBrowserAlert('ChronicleVault Auto-Upload Complete', msg);
+        return;
+      }
+
+      if (outcome.authFailed || outcome.quotaHit) {
+        const msg = outcome.authFailed
+          ? 'Paused — YouTube login expired. Reconnect to upload.'
+          : 'Paused — YouTube daily upload limit reached.';
+        setAutoRetryInfo(null);
+        setLastAutoRunDate(outcome.quotaHit ? todayKey : lastAutoRunDate);
+        setLastAutoRunSummary(msg);
+        setLastAutoRunAt(nowStamp);
+        persistScheduleMeta(
+          firebaseUser.uid,
+          scheduleMinute,
+          outcome.quotaHit ? todayKey : lastAutoRunDate,
+          msg,
+          nowStamp,
+        );
+        sendBrowserAlert('Auto-Upload Needs Attention', msg);
+        return;
+      }
+
+      if (attemptNumber < 3 && reason !== 'manual') {
+        const delayMinutes = attemptNumber === 1 ? 2 : attemptNumber === 2 ? 5 : 10;
+        const nextRetryAtMs = Date.now() + delayMinutes * 60_000;
+        const msg = `Upload failed — retrying automatically in ${delayMinutes}m (${attemptNumber}/3).`;
+        setAutoRetryInfo({
+          attempt: attemptNumber + 1,
+          nextRetryAtMs,
+          reason: msg,
+        });
+        setLastAutoRunSummary(msg);
+        setLastAutoRunAt(nowStamp);
+        persistScheduleMeta(firebaseUser.uid, scheduleMinute, lastAutoRunDate, msg, nowStamp);
+        return;
+      }
+
+      const msg = 'Auto-upload failed after 3 attempts — saved in Queue for retry.';
+      setAutoRetryInfo(null);
+      setLastAutoRunDate(todayKey);
+      setLastAutoRunSummary(msg);
+      setLastAutoRunAt(nowStamp);
+      persistScheduleMeta(firebaseUser.uid, scheduleMinute, todayKey, msg, nowStamp);
+      sendBrowserAlert('Auto-Upload Failed', msg);
+    },
+    [
+      firebaseUser,
+      userAccount,
+      isTransferring,
+      isSyncingLive,
+      isConnectingYouTube,
+      youtubeToken,
+      allEligibleCandidates.length,
+      igApifyToken,
+      serverApifyConfigured,
+      scheduleMinute,
+      lastAutoRunDate,
+      persistScheduleMeta,
+      selectNextTransferBatch,
+      syncLiveInstagramProfiles,
+      sendBrowserAlert,
+    ],
+  );
+
   // Capture unexpected background errors cleanly so nothing fails silently
   useEffect(() => {
     const onUnhandledRejection = (event: PromiseRejectionEvent) => {
@@ -2176,47 +2620,46 @@ function AppWorkspace() {
       ) {
         return;
       }
-      const tok = youtubeToken ?? getCachedYouTubeAccessToken();
-      if (!tok) return;
 
       const now = new Date();
       const todayKey = getLocalDateKey(now);
-      if (lastAutoRunDate === todayKey) return;
-
       const nowMinutes = now.getHours() * 60 + now.getMinutes();
       const targetMinutes = userAccount.dailyScheduleHour * 60 + scheduleMinute;
-      if (nowMinutes < targetMinutes) return;
 
-      // Mark today's slot claimed right away so auto-sync/upload runs at most once/day
-      if (allEligibleCandidates.length === 0) {
-        if (!igApifyToken.trim() && !serverApifyConfigured) return;
-        setLastAutoRunDate(todayKey);
-        persistScheduleMeta(firebaseUser.uid, scheduleMinute, todayKey);
-        void (async () => {
-          const syncRes = await syncLiveInstagramProfiles(20);
-          if (syncRes.freshReels.length === 0) return;
-          const freshBatch = selectNextTransferBatch(syncRes.freshReels);
-          if (freshBatch.length === 0) return;
-          await addTransferLog(firebaseUser.uid, {
-            level: 'info',
-            eventType: 'auto_schedule_triggered',
-            message: `Auto-synced 20/ch and started daily upload (${String(userAccount.dailyScheduleHour).padStart(2, '0')}:${String(scheduleMinute).padStart(2, '0')})`,
-          });
-          await executeTransferBatch(freshBatch, tok);
-        })();
+      // 10-minute heads-up if YouTube token is missing or expiring soon
+      if (
+        lastAutoRunDate !== todayKey &&
+        preAlertSentDateRef.current !== todayKey &&
+        nowMinutes >= targetMinutes - 10 &&
+        nowMinutes < targetMinutes
+      ) {
+        const minsLeft = getYouTubeTokenExpiresInMinutes();
+        if (minsLeft <= 12) {
+          preAlertSentDateRef.current = todayKey;
+          sendBrowserAlert(
+            'Reconnect YouTube soon',
+            minsLeft === 0
+              ? 'Your scheduled upload is in under 10 minutes, but YouTube is disconnected.'
+              : `Your YouTube login expires in ~${minsLeft}m — tap Switch before your scheduled upload.`,
+          );
+        }
+      }
+
+      // Automatic retry queue when a transient failure occurred earlier
+      if (autoRetryInfo && Date.now() >= autoRetryInfo.nextRetryAtMs) {
+        const attempt = autoRetryInfo.attempt;
+        setAutoRetryInfo(null);
+        void runAutoUploadPipeline('retry', attempt);
         return;
       }
 
-      const batch = selectNextTransferBatch();
-      if (batch.length === 0) return;
-      setLastAutoRunDate(todayKey);
-      persistScheduleMeta(firebaseUser.uid, scheduleMinute, todayKey);
-      void addTransferLog(firebaseUser.uid, {
-        level: 'info',
-        eventType: 'auto_schedule_triggered',
-        message: `Auto-upload started for scheduled daily window (${String(userAccount.dailyScheduleHour).padStart(2, '0')}:${String(scheduleMinute).padStart(2, '0')})`,
-      });
-      void executeTransferBatch(batch, tok);
+      if (lastAutoRunDate === todayKey || autoRetryInfo) return;
+      if (nowMinutes < targetMinutes) return;
+
+      const tok = youtubeToken ?? getCachedYouTubeAccessToken();
+      if (!tok) return;
+
+      void runAutoUploadPipeline('scheduled', 1);
     };
 
     checkSchedule();
@@ -2233,14 +2676,11 @@ function AppWorkspace() {
     isSyncingLive,
     isConnectingYouTube,
     youtubeToken,
-    igApifyToken,
-    serverApifyConfigured,
-    allEligibleCandidates.length,
     lastAutoRunDate,
     scheduleMinute,
-    persistScheduleMeta,
-    selectNextTransferBatch,
-    syncLiveInstagramProfiles,
+    autoRetryInfo,
+    runAutoUploadPipeline,
+    sendBrowserAlert,
   ]);
 
   if (isCheckingAuth || !firebaseUser) {
@@ -2323,6 +2763,19 @@ function AppWorkspace() {
                   })();
                 }}
                 onMarkNextUploaded={handleMarkNextUploaded}
+                manualMarkedCount={
+                  videos.filter(
+                    (v) => v.status === 'uploaded' && !v.youtubeVideoId && !v.youtubeUrl,
+                  ).length
+                }
+                hasLastManualUndo={Boolean(lastManualUndo)}
+                onUndoLastManualMark={() => {
+                  void handleUndoLastManualMark();
+                }}
+                onReviewManualUploads={() => {
+                  setQueueFilterRequest({ status: 'manual', nonce: Date.now() });
+                  setActiveTab('queue');
+                }}
                 onContinueTransfer={handleContinueTransfer}
                 onRescoutLive={() => {
                   void syncLiveInstagramProfiles(20);
@@ -2341,13 +2794,25 @@ function AppWorkspace() {
                 onNavigateTab={(tab) => setActiveTab(tab)}
                 scheduleMinute={scheduleMinute}
                 lastAutoRunDate={lastAutoRunDate}
+                lastAutoRunSummary={lastAutoRunSummary}
+                lastAutoRunAt={lastAutoRunAt}
+                autoRetryInfo={autoRetryInfo}
+                autoAlertsEnabled={autoAlertsEnabled}
+                keepAwakeEnabled={keepAwakeEnabled}
                 uploadedTodayCount={uploadedTodayCount}
                 timingAdvice={timingAdvice}
                 isAnalyzingTiming={isAnalyzingTiming}
-                onChangeDailySchedule={(enabled, hour, minute) => {
-                  void handleChangeDailySchedule(enabled, hour, minute);
+                onChangeDailySchedule={(enabled, hour, minute, confirmChannel) => {
+                  void handleChangeDailySchedule(enabled, hour, minute, confirmChannel);
                 }}
                 onToggleSkipToday={handleToggleSkipToday}
+                onToggleAutoAlerts={() => {
+                  void handleToggleAutoAlerts();
+                }}
+                onToggleKeepAwake={handleToggleKeepAwake}
+                onRunAutoNow={() => {
+                  void runAutoUploadPipeline('manual', 1);
+                }}
                 onAnalyzeBestTime={() => {
                   void handleAnalyzeBestTime();
                 }}
@@ -2372,9 +2837,11 @@ function AppWorkspace() {
                 videos={enrichedVideos}
                 liveReels={freshLiveReels}
                 storedHashSet={storedHashSet}
+                filterRequest={queueFilterRequest}
                 onEditVideo={(video) => setEditingVideo(video)}
                 onDeleteVideo={handleDeleteVideo}
                 onMarkUploaded={handleMarkAsUploaded}
+                onRestoreUploaded={handleRestoreFromUploaded}
                 onOpenImport={(profileId) => setSyncModalProfileId(profileId)}
               />
             )}

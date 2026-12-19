@@ -264,32 +264,43 @@ export const SyncSourceModal: React.FC<SyncSourceModalProps> = ({
                 <span className="block text-xs font-medium text-slate-300">
                   Reels to pull per channel
                 </span>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSyncLimit(5)}
+                    className={`min-h-[42px] px-2.5 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                      syncLimit === 5
+                        ? 'bg-emerald-950/50 border-emerald-700/80 text-emerald-200'
+                        : 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    5 / ch
+                  </button>
                   <button
                     type="button"
                     onClick={() => setSyncLimit(20)}
-                    className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[42px] px-2.5 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
                       syncLimit === 20
                         ? 'bg-emerald-950/50 border-emerald-700/80 text-emerald-200'
                         : 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-700'
                     }`}
                   >
-                    Quick Sync · 20 / channel
+                    20 / ch
                   </button>
                   <button
                     type="button"
                     onClick={() => setSyncLimit(100)}
-                    className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[42px] px-2.5 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
                       syncLimit === 100
                         ? 'bg-rose-600/15 border-rose-500/80 text-rose-200'
                         : 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-700'
                     }`}
                   >
-                    Backlog Sync · 100 / channel
+                    100 / ch
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-400">
-                  Recommended: run Backlog Sync once, then let the app cache everything locally.
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Why 20/ch? Apify scans from the newest post on every run, so caching 20 once covers ~10–20 days in this browser instead of re-scanning every day. Use 5/ch if you only want a quick peek.
                 </p>
               </div>
 
