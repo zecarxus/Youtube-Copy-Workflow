@@ -101,11 +101,11 @@ export const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover"
           onError={() => {
-            if (proxiedIgSrc && thumbnailUrl) {
+            if (resolvedSrc === ytThumbSrc) {
+              setYtFailed(true);
+            } else if (resolvedSrc === proxiedIgSrc && thumbnailUrl) {
               failedRemoteCache.add(thumbnailUrl);
               setRemoteFailed(true);
-            } else if (ytThumbSrc) {
-              setYtFailed(true);
             }
           }}
         />

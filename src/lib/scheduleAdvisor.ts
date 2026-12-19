@@ -8,6 +8,16 @@ export interface RecommendedTimeSlot {
   tag: string;
 }
 
+export interface HourlyEngagementPoint {
+  hour: number;
+  label: string;
+  shortLabel: string;
+  score: number; // 0..100 normalized
+  ytCount: number;
+  ytAvgViews: number;
+  igCount: number;
+}
+
 export interface UploadTimingAdvice {
   recommendedHour: number;
   recommendedMinute: number;
@@ -18,6 +28,7 @@ export interface UploadTimingAdvice {
   totalViewsAnalyzed: number;
   videosAnalyzed: number;
   topSlots: RecommendedTimeSlot[];
+  hourlyScores: HourlyEngagementPoint[];
 }
 
 export function formatHourMinute(hour: number, minute = 0): string {
@@ -135,6 +146,21 @@ export function analyzeBestUploadTime(
     };
   });
 
+  const maxCombined = Math.max(0.01, ...scoredHours.map((s) => s.score));
+  const hourlyScores: HourlyEngagementPoint[] = scoredHours.map((slot) => {
+    const h12 = slot.hour % 12 === 0 ? 12 : slot.hour % 12;
+    const suffix = slot.hour >= 12 ? 'p' : 'a';
+    return {
+      hour: slot.hour,
+      label: formatHourMinute(slot.hour, 0),
+      shortLabel: `${h12}${suffix}`,
+      score: Math.round((slot.score / maxCombined) * 100),
+      ytCount: slot.ytCount,
+      ytAvgViews: slot.ytAvgViews,
+      igCount: igHourCounts.get(slot.hour) ?? 0,
+    };
+  });
+
   scoredHours.sort((a, b) => b.score - a.score);
 
   const best = scoredHours[0];
@@ -172,11 +198,12 @@ export function analyzeBestUploadTime(
       recommendedMinute: 0,
       recommendedLabel: bestLabel,
       sourceMode: 'channel_analytics',
-      headline: `Recommended: ${bestLabel} (based on your channel views)`,
-      summary: `Analyzed ${ytUploads.length} YouTube videos (${totalViews.toLocaleString()} total views). Videos posted around ${bestLabel} performed strongest alongside Shorts peak audience hours.`,
+      headline: `Best time: ${bestLabel} from your channel views`,
+      summary: `Based on ${ytUploads.length} YouTube videos (${totalViews.toLocaleString()} total views) blended with peak Shorts traffic.`,
       totalViewsAnalyzed: totalViews,
       videosAnalyzed: ytUploads.length,
       topSlots,
+      hourlyScores,
     };
   }
 
@@ -185,11 +212,12 @@ export function analyzeBestUploadTime(
     recommendedMinute: 0,
     recommendedLabel: bestLabel,
     sourceMode: 'shorts_benchmark',
-    headline: `Recommended: ${bestLabel} (Shorts prime window)`,
-    summary: `Your channel is still building view history (${ytUploads.length} video${ytUploads.length === 1 ? '' : 's'}). Uploading 30–60 min before evening scroll peaks around ${bestLabel} gives YouTube Shorts time to index before peak traffic.`,
+    headline: `Best time: ${bestLabel} (Shorts prime window)`,
+    summary: `Still building channel view history (${ytUploads.length} video${ytUploads.length === 1 ? '' : 's'}). Click any bar below to change your daily upload time.`,
     totalViewsAnalyzed: totalViews,
     videosAnalyzed: ytUploads.length,
     topSlots,
+    hourlyScores,
   };
 }
 

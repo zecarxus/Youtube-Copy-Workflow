@@ -66,6 +66,22 @@ async function fetchWithNetworkRetry(
   void lastError;
 }
 
+async function readJsonSafely(res: Response): Promise<Record<string, any>> {
+  const text = await res.text().catch(() => '');
+  if (!text) return {};
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {
+      error: res.ok
+        ? 'Received unexpected non-JSON response from server.'
+        : `Server returned HTTP ${res.status}. If Render was waking up, retry in a few seconds.`,
+      retryable: res.status >= 500 || res.status === 429,
+    };
+  }
+}
+
 export async function fetchYouTubeChannel(accessToken: string): Promise<YouTubeChannelInfo> {
   const res = await fetchWithNetworkRetry('/api/youtube/channel', {
     headers: {
@@ -73,7 +89,7 @@ export async function fetchYouTubeChannel(accessToken: string): Promise<YouTubeC
     },
   });
 
-  const data = await res.json();
+  const data = await readJsonSafely(res);
   if (!res.ok) {
     throw new YouTubeApiError(
       data.error || data.message || 'Failed to fetch YouTube channel',
@@ -94,7 +110,7 @@ export async function fetchYouTubeMyUploads(
     },
   });
 
-  const data = await res.json();
+  const data = await readJsonSafely(res);
   if (!res.ok) {
     throw new YouTubeApiError(
       data.error || data.message || 'Failed to fetch uploaded YouTube videos',
@@ -124,7 +140,7 @@ export async function checkResumableUploadStatus(
     body: JSON.stringify({ uploadUri, totalSize }),
   });
 
-  const checkData = await checkRes.json();
+  const checkData = await readJsonSafely(checkRes);
   if (!checkRes.ok) {
     if (checkRes.status === 401) {
       throw new YouTubeApiError(
@@ -217,7 +233,7 @@ export async function uploadVideoResumable(
       }),
     });
 
-    const initData = await initRes.json();
+    const initData = await readJsonSafely(initRes);
     if (!initRes.ok) {
       throw new YouTubeApiError(
         initData.message || initData.error || 'Failed to initiate YouTube upload.',
@@ -293,7 +309,7 @@ export async function uploadVideoResumable(
       continue;
     }
 
-    const chunkData = await chunkRes.json();
+    const chunkData = await readJsonSafely(chunkRes);
     if (!chunkRes.ok) {
       throw new YouTubeApiError(
         chunkData.message || chunkData.error || 'Chunk upload failed.',

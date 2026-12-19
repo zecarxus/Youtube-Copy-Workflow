@@ -232,6 +232,12 @@ export function getCachedYouTubeAccessToken(): string | null {
   return null;
 }
 
+export function getYouTubeTokenExpiresInMinutes(): number {
+  const tok = getCachedYouTubeAccessToken();
+  if (!tok || cachedYouTubeExpiresAt <= Date.now()) return 0;
+  return Math.max(0, Math.round((cachedYouTubeExpiresAt - Date.now()) / 60_000));
+}
+
 export function clearCachedYouTubeAccessToken(): void {
   cachedYouTubeAccessToken = null;
   cachedYouTubeExpiresAt = 0;

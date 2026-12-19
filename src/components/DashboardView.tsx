@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  CalendarOff,
   Check,
   CheckCircle2,
   Clock,
@@ -21,10 +22,12 @@ import {
 } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
+  formatHourMinute,
   formatTimeInputValue,
   getLocalDateKey,
   getNextScheduleCountdown,
   parseTimeInputValue,
+  type HourlyEngagementPoint,
   type UploadTimingAdvice,
 } from '../lib/scheduleAdvisor';
 import { parseSeriesInfo } from '../lib/seriesOrdering';
@@ -57,6 +60,7 @@ interface DashboardViewProps {
   storedHashSet: Set<string>;
   youtubeChannel: YouTubeChannelInfo | null;
   hasYouTubeToken: boolean;
+  youtubeTokenExpiresInMin?: number;
   isConnectingYouTube: boolean;
   isReconcilingYouTube?: boolean;
   youtubeSyncNotice?: string | null;
@@ -87,9 +91,11 @@ interface DashboardViewProps {
   onNavigateTab: (tab: 'archives' | 'queue' | 'logs') => void;
   scheduleMinute: number;
   lastAutoRunDate: string;
+  uploadedTodayCount?: number;
   timingAdvice: UploadTimingAdvice;
   isAnalyzingTiming?: boolean;
   onChangeDailySchedule: (enabled: boolean, hour: number, minute: number) => void;
+  onToggleSkipToday?: () => void;
   onAnalyzeBestTime?: () => void;
 }
 
@@ -122,6 +128,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   storedHashSet,
   youtubeChannel,
   hasYouTubeToken,
+  youtubeTokenExpiresInMin = 0,
   isConnectingYouTube,
   isReconcilingYouTube = false,
   youtubeSyncNotice = null,
@@ -152,9 +159,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTab,
   scheduleMinute,
   lastAutoRunDate,
+  uploadedTodayCount = 0,
   timingAdvice,
   isAnalyzingTiming = false,
   onChangeDailySchedule,
+  onToggleSkipToday,
   onAnalyzeBestTime,
 }) => {
   const [showAddChannel, setShowAddChannel] = useState(false);
@@ -165,7 +174,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [draftUsername, setDraftUsername] = useState('');
   const [savingProfileId, setSavingProfileId] = useState<string | null>(null);
-  const [isMarkingNext, setIsMarkingNext] = useState(false);
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const [previewItem, setPreviewItem] = useState<PreviewTransferItem | null>(null);
+  const [hoveredHour, setHoveredHour] = useState<HourlyEngagementPoint | null>(null);
+  const [shuffleTick, setShuffleTick] = useState(false);
+  const [, setClockTick] = useState(0);
+
+  // Keep live auto-upload countdown fresh every 30 seconds
+  useEffect(() => {
+    const id = window.setInterval(() => setClockTick((t) => t + 1), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const activeVideos = videos.filter((v) => v.status !== 'skipped_duplicate');
   const knownSourceIds = new Set(videos.map((v) => v.sourceId));
@@ -181,16 +200,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     totalDiscovered > 0 ? Math.round((totalUploaded / totalDiscovered) * 100) : 0;
 
   const readyToTransferCount = nextBatchVideos.length;
-  const primaryNext = nextBatchVideos[0] ?? null;
-  const primarySeriesInfo = primaryNext
-    ? parseSeriesInfo(
-        `${primaryNext.caption || ''}\n${primaryNext.youtubeTitle || ''}\n${primaryNext.originalFilename}`,
-      )
-    : null;
+  const dailyGoal = batchMode === 'pair' ? 2 : 1;
+  const alreadyRanToday = lastAutoRunDate === getLocalDateKey();
   const anyNextIsPublic = nextBatchVideos.some((v) => v.privacyStatus === 'public');
-  const missingLocalFilesForNext = nextBatchVideos
-    .filter((v) => !v.isLiveRemote && !storedHashSet.has(v.fileHash))
-    .map((v) => v);
+  const missingLocalFilesForNext = nextBatchVideos.filter(
+    (v) => !v.isLiveRemote && !storedHashSet.has(v.fileHash),
+  );
 
   const canRunContinue =
     !isTransferring &&
@@ -200,14 +215,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     missingLocalFilesForNext.length === 0 &&
     (readyToTransferCount > 0 || profiles.length > 0);
 
-  const handleMarkPrimaryUploaded = async () => {
-    if (!primaryNext || !onMarkNextUploaded || isMarkingNext) return;
-    setIsMarkingNext(true);
+  const unlinkedCount =
+    youtubeChannel && youtubeChannel.videoCount > totalUploaded
+      ? youtubeChannel.videoCount - totalUploaded
+      : 0;
+
+  const handleMarkItemUploaded = async (item: PreviewTransferItem) => {
+    if (!onMarkNextUploaded || markingId) return;
+    setMarkingId(item.id);
     try {
-      await onMarkNextUploaded(primaryNext);
+      await onMarkNextUploaded(item);
+      if (previewItem?.id === item.id) {
+        setPreviewItem(null);
+      }
     } finally {
-      setIsMarkingNext(false);
+      setMarkingId(null);
     }
+  };
+
+  const handleShuffleClick = () => {
+    setShuffleTick(true);
+    onShuffleRandom();
+    window.setTimeout(() => setShuffleTick(false), 320);
   };
 
   const handleCreateChannel = async (e: React.FormEvent) => {
@@ -245,31 +274,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
-  const unlinkedCount =
-    youtubeChannel && youtubeChannel.videoCount > totalUploaded
-      ? youtubeChannel.videoCount - totalUploaded
-      : 0;
+  const selectedHour = userAccount.dailyScheduleHour;
+  const countdownText = getNextScheduleCountdown(
+    selectedHour,
+    scheduleMinute,
+    alreadyRanToday,
+  );
+  const autoReadyWarning =
+    userAccount.dailyScheduleEnabled && !hasYouTubeToken
+      ? 'Connect YouTube so today’s scheduled upload can run automatically.'
+      : userAccount.dailyScheduleEnabled && youtubeTokenExpiresInMin > 0 && youtubeTokenExpiresInMin <= 10
+        ? `YouTube login expires in ~${youtubeTokenExpiresInMin}m — tap Switch or reconnect before your upload window.`
+        : userAccount.dailyScheduleEnabled && userAccount.isPaused
+          ? 'Queue is paused — resume transfers to allow auto-upload.'
+          : userAccount.dailyScheduleEnabled && totalRemaining === 0 && !canRescoutLive
+            ? 'Queue is empty — add an Apify key or select videos from your device.'
+            : null;
 
   return (
     <div className="space-y-8">
-      {/* Primary Focal Anchor: Studio Transfer Deck */}
-      <section className="bg-[#0F1623] border border-slate-800/90 rounded-2xl p-5 sm:p-8 space-y-6">
+      {/* Primary Command Deck */}
+      <section className="bg-[#0E1420] border border-slate-800/80 rounded-2xl p-5 sm:p-7 space-y-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="space-y-2 max-w-2xl">
+          <div className="space-y-2.5 max-w-2xl">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
-              <span>{selectionMode === 'random' ? 'Random (Part-Safe)' : 'Oldest First'}</span>
+              <span>
+                {selectionMode === 'random' ? 'Random (Part-Safe)' : 'Oldest First'}
+              </span>
               <span aria-hidden="true">·</span>
               <span>
                 {totalUploaded} of {totalDiscovered} uploaded ({overallPercent}%)
               </span>
-              {freshLiveReels.length > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-emerald-400 font-medium">
-                    {freshLiveReels.length} ready
-                  </span>
-                </>
-              )}
+              <span aria-hidden="true">·</span>
+              <span className={uploadedTodayCount >= dailyGoal ? 'text-emerald-400 font-medium' : ''}>
+                {uploadedTodayCount}/{dailyGoal} today
+              </span>
               {userAccount.isPaused && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -280,32 +319,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-50 [text-wrap:balance]">
               {readyToTransferCount > 0
-                ? batchMode === 'single_alternating'
-                  ? `Ready to upload 1 reel from @${primaryNext.profileUsername}`
-                  : `Ready to upload ${readyToTransferCount} reel${readyToTransferCount === 1 ? '' : 's'}`
+                ? readyToTransferCount === 1
+                  ? `Ready to upload 1 reel from @${nextBatchVideos[0].profileUsername}`
+                  : `Ready to upload ${readyToTransferCount} reels today`
                 : totalDiscovered > 0
                   ? 'All synced reels are uploaded'
                   : 'Sync Instagram reels to begin'}
             </h1>
           </div>
 
-          {/* Primary Actions */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => onOpenSyncModal()}
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-100 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 rounded-xl transition-colors whitespace-nowrap cursor-pointer active:scale-[0.98]"
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-slate-100 bg-slate-900 hover:bg-slate-800 border border-slate-700/80 rounded-xl transition-colors whitespace-nowrap cursor-pointer active:scale-[0.98]"
             >
               <Plus className="w-4 h-4 text-rose-400" />
-              <span>Sync IG Reels</span>
+              <span>Sync Reels</span>
             </button>
 
             <button
               type="button"
               onClick={onTogglePause}
               disabled={isTransferring}
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-slate-300 bg-[#090D16] hover:bg-slate-800/80 border border-slate-800 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
-              title={userAccount.isPaused ? 'Resume transfer queue' : 'Pause transfer queue'}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-300 bg-[#080C14] hover:bg-slate-800/80 border border-slate-800 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
             >
               {userAccount.isPaused ? (
                 <>
@@ -324,36 +361,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               type="button"
               onClick={onContinueTransfer}
               disabled={!canRunContinue}
-              className="min-h-[48px] inline-flex items-center justify-center gap-2.5 px-7 py-3 text-sm font-bold tracking-wide text-white bg-rose-600 hover:bg-rose-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed rounded-xl transition-all whitespace-nowrap cursor-pointer active:scale-[0.98]"
+              className="min-h-[46px] inline-flex items-center justify-center gap-2.5 px-6 py-2.5 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed rounded-xl transition-all whitespace-nowrap cursor-pointer active:scale-[0.98]"
             >
               {isTransferring ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>UPLOADING...</span>
+                  <span>Uploading...</span>
                 </>
               ) : isSyncingLive ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>SYNCING REELS...</span>
+                  <span>Syncing...</span>
                 </>
               ) : isConnectingYouTube ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>CONNECTING YOUTUBE...</span>
+                  <span>Connecting...</span>
                 </>
               ) : (
                 <>
                   <Upload className="w-4 h-4" />
-                  <span>CONTINUE TRANSFER</span>
+                  <span>
+                    {readyToTransferCount > 1
+                      ? `Upload ${readyToTransferCount} Reels`
+                      : 'Upload Now'}
+                  </span>
                 </>
               )}
             </button>
           </div>
         </div>
 
-        {/* Progress Track */}
+        {/* Slim Progress Track */}
         <div className="space-y-2">
-          <div className="h-2 w-full bg-[#090D16] rounded-full overflow-hidden">
+          <div className="h-1.5 w-full bg-[#080C14] rounded-full overflow-hidden">
             <div
               className="h-full bg-rose-500 transition-all duration-300 rounded-full"
               style={{ width: `${overallPercent}%` }}
@@ -362,11 +403,147 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
             <span>{totalUploaded} uploaded to YouTube</span>
             <span>
-              {totalRemaining} remaining across {profiles.length} channel{profiles.length === 1 ? '' : 's'}
+              {totalRemaining} remaining across {profiles.length} channel
+              {profiles.length === 1 ? '' : 's'}
             </span>
           </div>
         </div>
 
+        {/* YouTube Account & Quick Controls Row */}
+        <div className="pt-5 border-t border-slate-800/75 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <div className="flex items-center gap-3 min-w-0">
+              {youtubeChannel?.thumbnailUrl || userAccount.youtubeChannelThumb ? (
+                <img
+                  src={youtubeChannel?.thumbnailUrl || userAccount.youtubeChannelThumb}
+                  alt={youtubeChannel?.title || userAccount.youtubeChannelTitle || 'YouTube channel'}
+                  referrerPolicy="no-referrer"
+                  className="w-8 h-8 rounded-full object-cover border border-slate-700 shrink-0"
+                />
+              ) : (
+                <div className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center shrink-0">
+                  <Youtube className="w-4 h-4 text-rose-400" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-100 truncate">
+                  {youtubeChannel?.title || userAccount.youtubeChannelTitle || 'YouTube Channel'}
+                </p>
+                <p className="text-[11px] text-slate-400 truncate tabular-nums">
+                  {hasYouTubeToken
+                    ? youtubeChannel
+                      ? `Connected · ${youtubeChannel.videoCount} channel videos${
+                          youtubeTokenExpiresInMin > 0 ? ` · ~${youtubeTokenExpiresInMin}m left` : ''
+                        }`
+                      : `Connected${youtubeTokenExpiresInMin > 0 ? ` · ~${youtubeTokenExpiresInMin}m left` : ''}`
+                    : 'Not connected yet'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {onReconcileYouTube && (
+                <button
+                  type="button"
+                  disabled={isReconcilingYouTube || isTransferring || isConnectingYouTube}
+                  onClick={onReconcileYouTube}
+                  className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                    unlinkedCount > 0
+                      ? 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-700/80 text-emerald-200'
+                      : 'bg-[#080C14] hover:bg-slate-800 border-slate-800 text-slate-200'
+                  }`}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isReconcilingYouTube ? 'animate-spin' : ''}`} />
+                  <span>
+                    {isReconcilingYouTube
+                      ? 'Syncing...'
+                      : unlinkedCount > 0
+                        ? `Sync YT (${unlinkedCount})`
+                        : 'Sync YT'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={isConnectingYouTube || isTransferring}
+                onClick={() => onConnectYouTube(hasYouTubeToken)}
+                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#080C14] hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {isConnectingYouTube
+                  ? 'Connecting...'
+                  : hasYouTubeToken
+                    ? 'Switch'
+                    : 'Connect YouTube'}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 bg-[#080C14] border border-slate-800 rounded-lg">
+              <button
+                type="button"
+                onClick={() => onChangeSelectionMode('random')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  selectionMode === 'random'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Random
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSelectionMode('oldest')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  selectionMode === 'oldest'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Oldest
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-[#080C14] border border-slate-800 rounded-lg">
+              <button
+                type="button"
+                onClick={() => onChangeBatchMode('single_alternating')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  batchMode === 'single_alternating'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                1 / Day
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeBatchMode('pair')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  batchMode === 'pair'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                2 / Day
+              </button>
+            </div>
+
+            <select
+              aria-label="Default YouTube upload visibility"
+              value={userAccount.defaultPrivacy}
+              onChange={(e) => onChangeDefaultPrivacy(e.target.value as PrivacyStatus)}
+              className="min-h-[34px] px-2.5 py-1 bg-[#080C14] border border-slate-800 rounded-lg text-xs font-medium text-slate-200 focus:outline-none focus:border-rose-500 cursor-pointer"
+            >
+              <option value="private">Private</option>
+              <option value="unlisted">Unlisted</option>
+              <option value="public">Public</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Contextual Status / Alerts */}
         {transferBannerError && (
           <div className="p-3.5 rounded-xl bg-rose-950/55 border border-rose-800/80 flex items-start justify-between gap-3 text-xs text-rose-100 leading-relaxed">
             <div className="flex items-start gap-2.5 min-w-0">
@@ -404,280 +581,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         )}
 
-        {activeUpload && (
-          <div className="pt-4 border-t border-slate-800/80 space-y-2">
-            <div className="flex items-center justify-between gap-4 text-xs">
-              <span className="font-medium text-slate-100 truncate">
-                {activeUpload.totalBytes > 0
-                  ? `Uploading @${activeUpload.profileUsername}: ${activeUpload.title}`
-                  : activeUpload.title}
-              </span>
-              {activeUpload.totalBytes > 0 && (
-                <span className="font-mono text-slate-300 tabular-nums shrink-0">
-                  {formatBytes(activeUpload.uploadedBytes)} / {formatBytes(activeUpload.totalBytes)}
-                </span>
-              )}
-            </div>
-            <div className="h-2 w-full bg-[#090D16] rounded-full overflow-hidden">
-              <div
-                className={`h-full bg-emerald-500 transition-all duration-200 ${
-                  activeUpload.totalBytes === 0 ? 'animate-pulse w-1/3' : ''
-                }`}
-                style={
-                  activeUpload.totalBytes > 0
-                    ? {
-                        width: `${Math.min(100, Math.round((activeUpload.uploadedBytes / activeUpload.totalBytes) * 100))}%`,
-                      }
-                    : undefined
-                }
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Next Up Stage */}
-        {primaryNext && (
-          <div className="pt-5 border-t border-slate-800/80 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start gap-4 min-w-0">
-              <VideoThumbnail
-                thumbnailUrl={primaryNext.thumbnailUrl}
-                youtubeVideoId={primaryNext.youtubeVideoId}
-                fileHash={primaryNext.fileHash}
-                hasLocalBlob={!primaryNext.isLiveRemote && storedHashSet.has(primaryNext.fileHash)}
-                alt={primaryNext.youtubeTitle}
-                className="w-16 h-24 rounded-xl shrink-0"
-              />
-              <div className="min-w-0 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
-                  <span className="font-semibold text-slate-200">
-                    Next Up · @{primaryNext.profileUsername}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>{primaryNext.originalUploadDate.slice(0, 10)}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    {primaryNext.isLiveRemote
-                      ? 'Synced via Apify'
-                      : formatBytes(primaryNext.fileSize)}
-                  </span>
-                  {primarySeriesInfo && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-sky-400 font-medium">
-                        Part {primarySeriesInfo.partNumber}
-                      </span>
-                    </>
-                  )}
-                </div>
-                <p className="text-sm sm:text-base font-semibold text-slate-100 line-clamp-1">
-                  {primaryNext.youtubeTitle}
-                </p>
-                {(primaryNext.youtubeDescription || primaryNext.caption) && (
-                  <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
-                    {primaryNext.youtubeDescription || primaryNext.caption}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {selectionMode === 'random' && readyToTransferCount > 0 && (
-                <button
-                  type="button"
-                  onClick={onShuffleRandom}
-                  disabled={isTransferring}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800/70 hover:bg-slate-800 border border-slate-700/80 rounded-lg transition-colors whitespace-nowrap cursor-pointer active:scale-[0.97]"
-                >
-                  <Shuffle className="w-3.5 h-3.5 text-rose-400" />
-                  <span>Shuffle</span>
-                </button>
-              )}
-
-              {onMarkNextUploaded && (
-                <button
-                  type="button"
-                  disabled={isTransferring || isMarkingNext}
-                  onClick={() => void handleMarkPrimaryUploaded()}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-200 bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-800/70 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-                  title="Mark this reel as already uploaded on YouTube so it won't upload again"
-                >
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>{isMarkingNext ? 'Saving...' : 'Already on YT'}</span>
-                </button>
-              )}
-
-              {canRescoutLive && onRescoutLive && (
-                <button
-                  type="button"
-                  onClick={onRescoutLive}
-                  disabled={isTransferring || isSyncingLive}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800/70 hover:bg-slate-800 disabled:opacity-50 border border-slate-700/80 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 text-slate-300 ${isSyncingLive ? 'animate-spin' : ''}`} />
-                  <span>{isSyncingLive ? 'Syncing...' : 'Refresh Reels'}</span>
-                </button>
-              )}
-
-              {!primaryNext.isLiveRemote && (
-                <button
-                  type="button"
-                  onClick={() => onEditVideo(primaryNext)}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800/70 hover:bg-slate-800 border border-slate-700/80 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <Edit3 className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Edit</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Destination YouTube & Upload Preferences */}
-        <div className="pt-5 border-t border-slate-800/80 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center justify-between sm:justify-start gap-3 min-w-0">
-            <div className="flex items-center gap-3 min-w-0">
-              {youtubeChannel?.thumbnailUrl || userAccount.youtubeChannelThumb ? (
-                <img
-                  src={youtubeChannel?.thumbnailUrl || userAccount.youtubeChannelThumb}
-                  alt={youtubeChannel?.title || userAccount.youtubeChannelTitle || 'YouTube channel'}
-                  referrerPolicy="no-referrer"
-                  className="w-8 h-8 rounded-full object-cover border border-slate-700 shrink-0"
-                />
-              ) : (
-                <div className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center shrink-0">
-                  <Youtube className="w-4 h-4 text-rose-400" />
-                </div>
-              )}
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-100 truncate">
-                  {youtubeChannel?.title ||
-                    userAccount.youtubeChannelTitle ||
-                    'YouTube Channel'}
-                </p>
-                <p className="text-[11px] text-slate-400 truncate tabular-nums">
-                  {hasYouTubeToken
-                    ? youtubeChannel
-                      ? `Connected · ${youtubeChannel.videoCount} channel videos`
-                      : 'YouTube connected'
-                    : 'Tap Sync YT or Connect before uploading'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {onReconcileYouTube && (
-                <button
-                  type="button"
-                  disabled={isReconcilingYouTube || isTransferring || isConnectingYouTube}
-                  onClick={onReconcileYouTube}
-                  className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
-                    unlinkedCount > 0
-                      ? 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-700/80 text-emerald-200'
-                      : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700/80 text-slate-200'
-                  }`}
-                  title="Sync uploaded video count with your YouTube channel"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isReconcilingYouTube ? 'animate-spin' : ''}`} />
-                  <span>
-                    {isReconcilingYouTube
-                      ? 'Syncing YT...'
-                      : unlinkedCount > 0
-                        ? `Sync YT (${unlinkedCount} unlinked)`
-                        : 'Sync YT'}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                disabled={isConnectingYouTube || isTransferring}
-                onClick={() => onConnectYouTube(!hasYouTubeToken ? false : true)}
-                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {isConnectingYouTube
-                  ? 'Connecting...'
-                  : hasYouTubeToken
-                    ? 'Switch'
-                    : 'Connect YouTube'}
-              </button>
-            </div>
-          </div>
-
-          {/* Mode & Visibility Controls */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-1 p-1 bg-[#090D16] border border-slate-800 rounded-lg">
-              <button
-                type="button"
-                onClick={() => onChangeSelectionMode('random')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  selectionMode === 'random'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Random
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeSelectionMode('oldest')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  selectionMode === 'oldest'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Oldest
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1 p-1 bg-[#090D16] border border-slate-800 rounded-lg">
-              <button
-                type="button"
-                onClick={() => onChangeBatchMode('single_alternating')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  batchMode === 'single_alternating'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                1 Video
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeBatchMode('pair')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  batchMode === 'pair'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                2 / Day
-              </button>
-            </div>
-
-            <select
-              aria-label="Default YouTube upload visibility"
-              value={userAccount.defaultPrivacy}
-              onChange={(e) => onChangeDefaultPrivacy(e.target.value as PrivacyStatus)}
-              className="min-h-[34px] px-2.5 py-1 bg-[#090D16] border border-slate-800 rounded-lg text-xs font-medium text-slate-200 focus:outline-none focus:border-rose-500 cursor-pointer"
-            >
-              <option value="private">Private</option>
-              <option value="unlisted">Unlisted</option>
-              <option value="public">Public</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Contextual Alerts & Live Upload Progress */}
         {anyNextIsPublic && (
-          <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-800/60 flex items-center gap-2.5 text-xs text-amber-200">
-            <Globe className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>Next video visibility is set to Public on YouTube.</span>
+          <div className="flex items-center gap-2 text-xs text-amber-300">
+            <Globe className="w-3.5 h-3.5 shrink-0" />
+            <span>Next batch will publish as Public on YouTube.</span>
           </div>
         )}
 
         {missingLocalFilesForNext.length > 0 && (
-          <div className="p-3.5 rounded-xl bg-amber-950/35 border border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200">
+          <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
@@ -701,114 +613,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         )}
 
-        {/* Daily Auto-Upload Schedule & Best-Time Analysis */}
-        <div className="pt-5 border-t border-slate-800/80 space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <Clock className="w-4 h-4 text-rose-400 shrink-0" />
-                <span className="text-xs font-semibold text-slate-100">
-                  Daily Auto-Upload Schedule
+        {activeUpload && (
+          <div className="pt-4 border-t border-slate-800/80 space-y-2">
+            <div className="flex items-center justify-between gap-4 text-xs">
+              <span className="font-medium text-slate-100 truncate">
+                {activeUpload.totalBytes > 0
+                  ? `Uploading @${activeUpload.profileUsername}: ${activeUpload.title}`
+                  : activeUpload.title}
+              </span>
+              {activeUpload.totalBytes > 0 && (
+                <span className="font-mono text-slate-300 tabular-nums shrink-0">
+                  {formatBytes(activeUpload.uploadedBytes)} / {formatBytes(activeUpload.totalBytes)}
                 </span>
-                {userAccount.dailyScheduleEnabled && (
-                  <span className="text-xs text-emerald-400 font-medium tabular-nums">
-                    {getNextScheduleCountdown(
-                      userAccount.dailyScheduleHour,
-                      scheduleMinute,
-                      lastAutoRunDate === getLocalDateKey(),
-                    )}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Automatically uploads your next queued reel at the time you set while this app stays open.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              <input
-                type="time"
-                aria-label="Daily auto-upload time"
-                value={formatTimeInputValue(userAccount.dailyScheduleHour, scheduleMinute)}
-                onChange={(e) => {
-                  const parsed = parseTimeInputValue(e.target.value);
-                  onChangeDailySchedule(userAccount.dailyScheduleEnabled, parsed.hour, parsed.minute);
-                }}
-                className="min-h-[38px] px-3 py-1.5 bg-[#090D16] border border-slate-700 rounded-lg text-xs font-mono text-slate-100 focus:outline-none focus:border-rose-500 cursor-pointer tabular-nums"
-              />
-
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeDailySchedule(
-                    !userAccount.dailyScheduleEnabled,
-                    userAccount.dailyScheduleHour,
-                    scheduleMinute,
-                  )
-                }
-                className={`min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
-                  userAccount.dailyScheduleEnabled
-                    ? 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-700/80 text-emerald-200'
-                    : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700/80 text-slate-200'
-                }`}
-              >
-                {userAccount.dailyScheduleEnabled ? 'Auto-Upload: ON' : 'Auto-Upload: OFF'}
-              </button>
-            </div>
-          </div>
-
-          {/* Best Time Recommendation */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-slate-800/50">
-            <div className="space-y-1 min-w-0">
-              <div className="flex items-center gap-2 text-xs">
-                <TrendingUp className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                <span className="font-semibold text-slate-200">{timingAdvice.headline}</span>
-              </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                {timingAdvice.summary}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {timingAdvice.topSlots.map((slot) => {
-                const isSelected =
-                  userAccount.dailyScheduleHour === slot.hour && scheduleMinute === slot.minute;
-                return (
-                  <button
-                    key={`${slot.hour}:${slot.minute}`}
-                    type="button"
-                    onClick={() => onChangeDailySchedule(true, slot.hour, slot.minute)}
-                    className={`min-h-[34px] px-2.5 py-1 text-[11px] font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
-                      isSelected && userAccount.dailyScheduleEnabled
-                        ? 'bg-rose-600/20 border-rose-500/80 text-rose-200'
-                        : 'bg-[#090D16] hover:bg-slate-800 border-slate-800 text-slate-300'
-                    }`}
-                    title={`Set daily auto-upload to ${slot.label} (${slot.tag})`}
-                  >
-                    {slot.label} · {slot.tag}
-                  </button>
-                );
-              })}
-
-              {onAnalyzeBestTime && (
-                <button
-                  type="button"
-                  disabled={isAnalyzingTiming || isConnectingYouTube}
-                  onClick={onAnalyzeBestTime}
-                  className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-sky-200 bg-sky-950/40 hover:bg-sky-900/50 border border-sky-800/70 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3 h-3 ${isAnalyzingTiming ? 'animate-spin' : ''}`} />
-                  <span>{isAnalyzingTiming ? 'Analyzing...' : 'Analyze YT Views'}</span>
-                </button>
               )}
             </div>
+            <div className="h-2 w-full bg-[#080C14] rounded-full overflow-hidden">
+              <div
+                className={`h-full bg-emerald-500 transition-all duration-200 ${
+                  activeUpload.totalBytes === 0 ? 'animate-pulse w-1/3' : ''
+                }`}
+                style={
+                  activeUpload.totalBytes > 0
+                    ? {
+                        width: `${Math.min(100, Math.round((activeUpload.uploadedBytes / activeUpload.totalBytes) * 100))}%`,
+                      }
+                    : undefined
+                }
+              />
+            </div>
           </div>
-        </div>
-
-        {/* Latest Upload Outcomes */}
+        )}
 
         {lastSessionOutcomes && lastSessionOutcomes.length > 0 && (
-          <div className="pt-4 border-t border-slate-800/80 space-y-2.5">
+          <div className="pt-4 border-t border-slate-800/80 space-y-2">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-slate-200">Latest Upload Result</span>
               <button
@@ -816,10 +653,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 onClick={() => onNavigateTab('logs')}
                 className="text-slate-400 hover:text-slate-200 cursor-pointer"
               >
-                Full Logs
+                View Logs
               </button>
             </div>
-            <div className="divide-y divide-slate-800/70">
+            <div className="divide-y divide-slate-800/60">
               {lastSessionOutcomes.map((item) => (
                 <div
                   key={item.videoId}
@@ -829,7 +666,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <VideoThumbnail
                       youtubeVideoId={item.youtubeVideoId}
                       alt={item.title}
-                      className="w-8 h-11 rounded-lg shrink-0"
+                      className="w-8 h-11 rounded-md shrink-0"
                       iconClassName="w-3.5 h-3.5 text-slate-400"
                     />
                     {item.success ? (
@@ -850,7 +687,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-medium shrink-0"
                     >
-                      <span>Watch on YouTube</span>
+                      <span>Watch</span>
                       <ArrowUpRight className="w-3.5 h-3.5" />
                     </a>
                   ) : (
@@ -865,40 +702,378 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
       </section>
 
-      {/* Clean Source Channels Grid */}
+      {/* Up Next Batch — Interactive Side-by-Side Preview */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold text-slate-200">
-            Instagram Source Channels ({profiles.length})
-          </h2>
+          <div className="space-y-0.5">
+            <h2 className="text-base font-semibold text-slate-100">
+              Up Next ({readyToTransferCount})
+            </h2>
+            <p className="text-xs text-slate-400">
+              Click any reel to read its full caption before uploading.
+            </p>
+          </div>
 
           <div className="flex items-center gap-2">
+            {selectionMode === 'random' && readyToTransferCount > 0 && (
+              <button
+                type="button"
+                onClick={handleShuffleClick}
+                disabled={isTransferring}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0E1420] hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <Shuffle
+                  className={`w-3.5 h-3.5 text-rose-400 transition-transform duration-300 ${
+                    shuffleTick ? 'rotate-180' : ''
+                  }`}
+                />
+                <span>Shuffle</span>
+              </button>
+            )}
+
+            {canRescoutLive && onRescoutLive && (
+              <button
+                type="button"
+                onClick={onRescoutLive}
+                disabled={isTransferring || isSyncingLive}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0E1420] hover:bg-slate-800 border border-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin' : ''}`} />
+                <span>{isSyncingLive ? 'Syncing...' : 'Quick Sync'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {nextBatchVideos.length === 0 ? (
+          <div className="bg-[#0E1420] border border-slate-800/80 rounded-2xl p-8 text-center space-y-3">
+            <p className="text-sm font-medium text-slate-200">
+              No reels queued right now
+            </p>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              Pull fresh reels with your Apify key or pick video files from your device.
+            </p>
             <button
               type="button"
-              onClick={() => {
-                setShowAddChannel((v) => !v);
-                setChannelActionError(null);
-              }}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-200 bg-[#0F1623] hover:bg-slate-800 border border-slate-800 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+              onClick={() => onOpenSyncModal()}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5 text-rose-400" />
-              <span>Add Channel</span>
+              <Plus className="w-4 h-4" />
+              <span>Sync Instagram Reels</span>
+            </button>
+          </div>
+        ) : (
+          <div
+            className={`grid grid-cols-1 gap-5 items-stretch ${
+              nextBatchVideos.length > 1 ? 'md:grid-cols-2' : ''
+            }`}
+          >
+            {nextBatchVideos.map((item, idx) => {
+              const series = parseSeriesInfo(
+                `${item.caption || ''}\n${item.youtubeTitle || ''}\n${item.originalFilename}`,
+              );
+              const isMarkingThis = markingId === item.id;
+              return (
+                <article
+                  key={item.id}
+                  className="bg-[#0E1420] border border-slate-800/80 hover:border-slate-700/90 rounded-2xl p-5 flex flex-col justify-between gap-4 transition-colors duration-150"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPreviewItem(item)}
+                    className="flex items-start gap-4 text-left min-w-0 cursor-pointer group focus-visible:outline-none"
+                  >
+                    <VideoThumbnail
+                      thumbnailUrl={item.thumbnailUrl}
+                      youtubeVideoId={item.youtubeVideoId}
+                      fileHash={item.fileHash}
+                      hasLocalBlob={!item.isLiveRemote && storedHashSet.has(item.fileHash)}
+                      alt={item.youtubeTitle}
+                      className="w-20 h-28 rounded-xl shrink-0 transition-transform duration-200 group-hover:scale-[1.03]"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
+                        <span className="font-semibold text-slate-200">
+                          {idx + 1}. @{item.profileUsername}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{item.originalUploadDate.slice(0, 10)}</span>
+                        {series && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-sky-400 font-medium">
+                              Part {series.partNumber}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <h3 className="text-sm sm:text-base font-semibold text-slate-100 line-clamp-2 group-hover:text-white transition-colors">
+                        {item.youtubeTitle}
+                      </h3>
+                      {(item.youtubeDescription || item.caption) && (
+                        <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
+                          {item.youtubeDescription || item.caption}
+                        </p>
+                      )}
+                    </div>
+                  </button>
+
+                  <div className="pt-3 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-400 tabular-nums">
+                      {item.isLiveRemote ? 'Apify cached · auto-refresh on upload' : formatBytes(item.fileSize)}
+                    </span>
+
+                    <div className="flex items-center gap-2">
+                      {onMarkNextUploaded && (
+                        <button
+                          type="button"
+                          disabled={isTransferring || isMarkingThis}
+                          onClick={() => void handleMarkItemUploaded(item)}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-emerald-200 bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-800/70 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>{isMarkingThis ? 'Saving...' : 'Already on YT'}</span>
+                        </button>
+                      )}
+
+                      {!item.isLiveRemote && (
+                        <button
+                          type="button"
+                          onClick={() => onEditVideo(item)}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-slate-400" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Auto-Upload Schedule & Interactive 24-Hour Best-Time Chart */}
+      <section className="bg-[#0E1420] border border-slate-800/80 rounded-2xl p-5 sm:p-7 space-y-6">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Clock className="w-4 h-4 text-rose-400 shrink-0" />
+              <h2 className="text-base font-semibold text-slate-100">
+                Daily Auto-Upload
+              </h2>
+              {userAccount.dailyScheduleEnabled && (
+                <>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="text-xs font-medium text-emerald-400 tabular-nums">
+                    {countdownText}
+                  </span>
+                </>
+              )}
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Automatically uploads {dailyGoal} reel{dailyGoal === 1 ? '' : 's'} daily while this app stays open.
+              {alreadyRanToday ? ' Done or skipped for today — resumes tomorrow.' : ''}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <input
+              type="time"
+              aria-label="Daily auto-upload time"
+              value={formatTimeInputValue(selectedHour, scheduleMinute)}
+              onChange={(e) => {
+                const parsed = parseTimeInputValue(e.target.value);
+                onChangeDailySchedule(
+                  userAccount.dailyScheduleEnabled,
+                  parsed.hour,
+                  parsed.minute,
+                );
+              }}
+              className="min-h-[38px] px-3 py-1.5 bg-[#080C14] border border-slate-700 rounded-lg text-xs font-mono text-slate-100 focus:outline-none focus:border-rose-500 cursor-pointer tabular-nums"
+            />
+
+            {onToggleSkipToday && userAccount.dailyScheduleEnabled && (
+              <button
+                type="button"
+                onClick={onToggleSkipToday}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#080C14] hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <CalendarOff className="w-3.5 h-3.5 text-slate-400" />
+                <span>{alreadyRanToday ? 'Resume Today' : 'Skip Today'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                onChangeDailySchedule(
+                  !userAccount.dailyScheduleEnabled,
+                  selectedHour,
+                  scheduleMinute,
+                )
+              }
+              className={`min-h-[38px] px-4 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                userAccount.dailyScheduleEnabled
+                  ? 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-700/80 text-emerald-200'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              {userAccount.dailyScheduleEnabled ? 'Auto: ON' : 'Auto: OFF'}
             </button>
           </div>
         </div>
 
-        {/* Inline Quick-Add Channel Bar */}
+        {autoReadyWarning && (
+          <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>{autoReadyWarning}</span>
+            </div>
+            {!hasYouTubeToken && (
+              <button
+                type="button"
+                onClick={() => onConnectYouTube(false)}
+                className="px-3 py-1 bg-amber-900/60 hover:bg-amber-900 border border-amber-700 rounded-lg font-medium text-amber-100 cursor-pointer"
+              >
+                Connect Now
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Interactive 24-Hour Best-Time Bar Chart */}
+        <div className="pt-5 border-t border-slate-800/75 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-2 text-xs">
+                <TrendingUp className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="font-semibold text-slate-100">
+                  {hoveredHour
+                    ? `${hoveredHour.label} — Activity score ${hoveredHour.score}%${
+                        hoveredHour.ytCount > 0 ? ` · ${hoveredHour.ytCount} YT video(s)` : ''
+                      }${hoveredHour.igCount > 0 ? ` · ${hoveredHour.igCount} IG reel(s)` : ''}`
+                    : timingAdvice.headline}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400">{timingAdvice.summary}</p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {timingAdvice.topSlots.map((slot) => {
+                const isSelected = selectedHour === slot.hour && scheduleMinute === slot.minute;
+                return (
+                  <button
+                    key={`${slot.hour}:${slot.minute}`}
+                    type="button"
+                    onClick={() => onChangeDailySchedule(true, slot.hour, slot.minute)}
+                    className={`min-h-[34px] px-2.5 py-1 text-[11px] font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
+                      isSelected && userAccount.dailyScheduleEnabled
+                        ? 'bg-rose-600/20 border-rose-500/80 text-rose-200'
+                        : 'bg-[#080C14] hover:bg-slate-800 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {slot.label} · {slot.tag}
+                  </button>
+                );
+              })}
+
+              {onAnalyzeBestTime && (
+                <button
+                  type="button"
+                  disabled={isAnalyzingTiming || isConnectingYouTube}
+                  onClick={onAnalyzeBestTime}
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-sky-200 bg-sky-950/40 hover:bg-sky-900/50 border border-sky-800/70 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isAnalyzingTiming ? 'animate-spin' : ''}`} />
+                  <span>{isAnalyzingTiming ? 'Analyzing...' : 'Analyze Views'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div
+            className="grid grid-cols-12 sm:grid-cols-24 gap-1 items-end h-24 pt-2"
+            onMouseLeave={() => setHoveredHour(null)}
+          >
+            {timingAdvice.hourlyScores.map((pt) => {
+              const isSelected = pt.hour === selectedHour;
+              const isRecommended = pt.hour === timingAdvice.recommendedHour;
+              const barHeight = Math.max(12, pt.score);
+              return (
+                <button
+                  key={pt.hour}
+                  type="button"
+                  onMouseEnter={() => setHoveredHour(pt)}
+                  onFocus={() => setHoveredHour(pt)}
+                  onClick={() => onChangeDailySchedule(true, pt.hour, 0)}
+                  aria-label={`Set daily upload time to ${formatHourMinute(pt.hour, 0)} (score ${pt.score}%)`}
+                  title={`${pt.label} · Score ${pt.score}%`}
+                  className="group flex flex-col items-center justify-end h-full gap-1 cursor-pointer focus-visible:outline-none"
+                >
+                  <div className="w-full flex-1 flex items-end">
+                    <div
+                      style={{ height: `${barHeight}%` }}
+                      className={`w-full rounded-t-sm transition-all duration-150 ${
+                        isSelected
+                          ? 'bg-rose-500'
+                          : isRecommended
+                            ? 'bg-sky-500/80 group-hover:bg-sky-400'
+                            : 'bg-slate-700/70 group-hover:bg-slate-500'
+                      }`}
+                    />
+                  </div>
+                  <span
+                    className={`text-[9px] font-mono tabular-nums leading-none ${
+                      isSelected
+                        ? 'text-rose-300 font-semibold'
+                        : pt.hour % 3 === 0
+                          ? 'text-slate-500'
+                          : 'text-transparent sm:text-slate-600/0 sm:group-hover:text-slate-300'
+                    }`}
+                  >
+                    {pt.shortLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* Source Channels */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-slate-100">
+            Instagram Channels ({profiles.length})
+          </h2>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddChannel((v) => !v);
+              setChannelActionError(null);
+            }}
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-200 bg-[#0E1420] hover:bg-slate-800 border border-slate-800 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 text-rose-400" />
+            <span>Add Channel</span>
+          </button>
+        </div>
+
         {showAddChannel && (
           <form
             onSubmit={handleCreateChannel}
-            className="bg-[#0F1623] border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+            className="bg-[#0E1420] border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
           >
             <input
               type="text"
               value={newChannelName}
               onChange={(e) => setNewChannelName(e.target.value)}
               placeholder="Enter Instagram username (e.g. @my_other_page)"
-              className="flex-1 min-h-[42px] px-3.5 py-2 bg-[#090D16] border border-slate-700 rounded-xl text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-500"
+              className="flex-1 min-h-[42px] px-3.5 py-2 bg-[#080C14] border border-slate-700 rounded-xl text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-500"
               autoFocus
             />
             <div className="flex items-center gap-2">
@@ -907,7 +1082,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 disabled={isAddingChannel || !newChannelName.trim()}
                 className="min-h-[42px] flex-1 sm:flex-initial px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl whitespace-nowrap cursor-pointer"
               >
-                {isAddingChannel ? 'Adding...' : 'Save Channel'}
+                {isAddingChannel ? 'Adding...' : 'Save'}
               </button>
               <button
                 type="button"
@@ -926,7 +1101,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
           {profiles.map((profile) => {
             const profileVideos = activeVideos.filter((v) => v.profileId === profile.id);
             const liveForProfile = freshLiveReels.filter((r) => r.profileId === profile.id);
@@ -946,10 +1121,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             return (
               <div
                 key={profile.id}
-                className="bg-[#0F1623] border border-slate-800/90 rounded-2xl p-6 flex flex-col justify-between gap-5"
+                className="bg-[#0E1420] border border-slate-800/80 rounded-2xl p-6 flex flex-col justify-between gap-5"
               >
-                <div className="space-y-5">
-                  {/* Card Header with inline username edit */}
+                <div className="space-y-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       {isEditingName ? (
@@ -958,7 +1132,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             type="text"
                             value={draftUsername}
                             onChange={(e) => setDraftUsername(e.target.value)}
-                            className="w-44 px-2.5 py-1 bg-[#090D16] border border-slate-700 rounded-lg text-sm text-slate-100 focus:outline-none focus:border-rose-500"
+                            className="w-44 px-2.5 py-1 bg-[#080C14] border border-slate-700 rounded-lg text-sm text-slate-100 focus:outline-none focus:border-rose-500"
                             autoFocus
                           />
                           <button
@@ -981,7 +1155,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </div>
                       ) : (
                         <div className="flex items-center gap-2">
-                          <h3 className="text-lg font-bold text-slate-100 truncate">
+                          <h3 className="text-base font-bold text-slate-100 truncate">
                             {profile.displayLabel}
                           </h3>
                           <button
@@ -990,7 +1164,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               setEditingProfileId(profile.id);
                               setDraftUsername(profile.username);
                             }}
-                            className="p-1.5 text-slate-500 hover:text-slate-200 rounded-lg transition-colors cursor-pointer"
+                            className="p-1 text-slate-500 hover:text-slate-200 rounded-md transition-colors cursor-pointer"
                             aria-label={`Edit ${profile.displayLabel}`}
                           >
                             <Edit2 className="w-3.5 h-3.5" />
@@ -998,50 +1172,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </div>
                       )}
                       <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-                        {liveForProfile.length > 0
-                          ? `${liveForProfile.length} live reels synced`
-                          : totalCount > 0
-                            ? `${pct}% complete`
-                            : 'Ready for videos'}
+                        {uploadedCount} uploaded · {remainingCount} remaining
                       </p>
                     </div>
 
                     <button
                       type="button"
                       onClick={() => onOpenSyncModal(profile.id)}
-                      className="min-h-[38px] px-3.5 py-1.5 text-xs font-medium text-slate-100 bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-100 bg-slate-900 hover:bg-slate-800 border border-slate-700/80 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      Sync IG
+                      Sync
                     </button>
                   </div>
 
-                  {/* Clean 3-column metrics */}
-                  <div className="grid grid-cols-3 gap-4 py-3.5 border-y border-slate-800/70 tabular-nums">
-                    <div>
-                      <p className="text-xs text-slate-400">Discovered</p>
-                      <p className="text-xl font-semibold text-slate-100 mt-0.5">{totalCount}</p>
+                  <div className="space-y-1.5">
+                    <div className="h-1.5 w-full bg-[#080C14] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-300 rounded-full"
+                        style={{ width: `${pct}%` }}
+                      />
                     </div>
-                    <div>
-                      <p className="text-xs text-slate-400">Uploaded</p>
-                      <p className="text-xl font-semibold text-emerald-400 mt-0.5">{uploadedCount}</p>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
+                      <span>{totalCount} total reels</span>
+                      <span>{pct}% done</span>
                     </div>
-                    <div>
-                      <p className="text-xs text-slate-400">Remaining</p>
-                      <p className="text-xl font-semibold text-slate-100 mt-0.5">{remainingCount}</p>
-                    </div>
-                  </div>
-
-                  {/* Slim Channel Progress */}
-                  <div className="h-1.5 w-full bg-[#090D16] rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-500 transition-all duration-300 rounded-full"
-                      style={{ width: `${pct}%` }}
-                    />
                   </div>
                 </div>
 
-                {/* Single-line Next Reel Footer (no nested box) */}
-                <div className="pt-1 flex items-center justify-between gap-3 text-xs">
+                <div className="pt-3 border-t border-slate-800/70 flex items-center justify-between gap-3 text-xs">
                   {scheduledNext ? (
                     <div className="flex items-center gap-2 min-w-0 text-slate-300">
                       {scheduledNext.privacyStatus === 'public' ? (
@@ -1053,9 +1211,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </div>
                   ) : (
                     <span className="text-slate-500 truncate">
-                      {totalCount === 0
-                        ? 'No videos queued yet'
-                        : 'All videos uploaded'}
+                      {totalCount === 0 ? 'No reels synced yet' : 'All uploaded'}
                     </span>
                   )}
 
@@ -1072,6 +1228,85 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           })}
         </div>
       </section>
+
+      {/* Lightweight Caption Preview Modal */}
+      {previewItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-[#0E1420] border border-slate-800 rounded-2xl overflow-hidden max-h-[85vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs text-slate-400 tabular-nums">
+                  @{previewItem.profileUsername} · {previewItem.originalUploadDate.slice(0, 10)}
+                </p>
+                <h3 className="text-sm font-semibold text-slate-100 truncate">
+                  {previewItem.youtubeTitle}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewItem(null)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+                aria-label="Close preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="flex items-start gap-4">
+                <VideoThumbnail
+                  thumbnailUrl={previewItem.thumbnailUrl}
+                  youtubeVideoId={previewItem.youtubeVideoId}
+                  fileHash={previewItem.fileHash}
+                  hasLocalBlob={!previewItem.isLiveRemote && storedHashSet.has(previewItem.fileHash)}
+                  alt={previewItem.youtubeTitle}
+                  className="w-24 h-36 rounded-xl shrink-0"
+                />
+                <div className="space-y-2 min-w-0 flex-1 text-xs">
+                  <p className="font-semibold text-slate-200">YouTube Description / IG Caption</p>
+                  <p className="text-slate-300 whitespace-pre-wrap leading-relaxed break-words">
+                    {previewItem.youtubeDescription || previewItem.caption || 'No caption included.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-800 flex flex-wrap items-center justify-end gap-2">
+              {onMarkNextUploaded && (
+                <button
+                  type="button"
+                  disabled={markingId === previewItem.id}
+                  onClick={() => void handleMarkItemUploaded(previewItem)}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-emerald-200 bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-800/70 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{markingId === previewItem.id ? 'Saving...' : 'Already on YT'}</span>
+                </button>
+              )}
+              {!previewItem.isLiveRemote && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = previewItem;
+                    setPreviewItem(null);
+                    onEditVideo(target);
+                  }}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-100 bg-slate-800 hover:bg-slate-700 rounded-lg cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>Edit Metadata</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -2,13 +2,15 @@ services:
   - type: web
     name: chroniclevault-archive-transfer
     runtime: node
-    plan: starter
-    buildCommand: npm install && npm run build
+    plan: free
+    buildCommand: npm install --include=dev --legacy-peer-deps && npm run build
     startCommand: npm run start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "22"
       - key: PORT
         value: "3000"
       - key: APP_URL

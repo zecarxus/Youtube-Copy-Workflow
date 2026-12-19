@@ -108,14 +108,14 @@ export const ArchivesView: React.FC<ArchivesViewProps> = ({
       {/* Add new Instagram username */}
       <form
         onSubmit={handleAdd}
-        className="bg-[#0F1623] border border-slate-800/90 rounded-2xl p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+        className="bg-[#0E1420] border border-slate-800/80 rounded-2xl p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
       >
         <input
           type="text"
           value={newUsername}
           onChange={(e) => setNewUsername(e.target.value)}
           placeholder="Add another Instagram username (e.g. @my_new_channel)"
-          className="flex-1 min-h-[42px] px-3.5 py-2 bg-[#090D16] border border-slate-700 rounded-xl text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-500"
+          className="flex-1 min-h-[42px] px-3.5 py-2 bg-[#080C14] border border-slate-700 rounded-xl text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-500"
         />
         <button
           type="submit"
@@ -148,7 +148,7 @@ export const ArchivesView: React.FC<ArchivesViewProps> = ({
           return (
             <div
               key={profile.id}
-              className="bg-[#0F1623] border border-slate-800/90 rounded-2xl p-6 space-y-5"
+              className="bg-[#0E1420] border border-slate-800/80 rounded-2xl p-6 space-y-5"
             >
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1 min-w-0">

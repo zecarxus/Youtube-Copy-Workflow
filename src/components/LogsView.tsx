@@ -27,15 +27,15 @@ export const LogsView: React.FC<LogsViewProps> = ({ sessions, logs }) => {
       </div>
 
       {/* Session History */}
-      <section className="bg-[#0F1623] border border-slate-800 rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+      <section className="bg-[#0E1420] border border-slate-800/80 rounded-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between">
           <h2 className="text-sm font-semibold text-slate-100">Transfer Sessions</h2>
           <span className="text-xs text-slate-400 tabular-nums">{sessions.length} recorded</span>
         </div>
 
         {sessions.length === 0 ? (
           <p className="p-6 text-xs text-slate-400">
-            No transfer sessions have been run yet. Tap CONTINUE TRANSFER on Overview to start your first upload.
+            No transfer sessions have been run yet. Tap Upload Now on Overview to start your first upload.
           </p>
         ) : (
           <>
@@ -117,11 +117,11 @@ export const LogsView: React.FC<LogsViewProps> = ({ sessions, logs }) => {
       </section>
 
       {/* Event & Error Logs */}
-      <section className="bg-[#0F1623] border border-slate-800 rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+      <section className="bg-[#0E1420] border border-slate-800/80 rounded-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-slate-100">Event &amp; Error Log</h2>
 
-          <div className="flex items-center gap-1 p-1 bg-[#090D16] border border-slate-800 rounded-xl overflow-x-auto max-w-full">
+          <div className="flex items-center gap-1 p-1 bg-[#080C14] border border-slate-800 rounded-xl overflow-x-auto max-w-full">
             {(['all', 'success', 'warning', 'error'] as const).map((lvl) => (
               <button
                 key={lvl}

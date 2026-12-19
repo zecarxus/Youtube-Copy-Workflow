@@ -5,7 +5,6 @@ import { ArchivesView } from './components/ArchivesView';
 import { DashboardView, type PreviewTransferItem } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FirstUploadConfirmModal } from './components/FirstUploadConfirmModal';
-import { ImportArchiveModal } from './components/ImportArchiveModal';
 import { LogsView } from './components/LogsView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { QueueView } from './components/QueueView';
@@ -24,6 +23,7 @@ import {
   clearCachedYouTubeAccessToken,
   connectOrRefreshYouTubeToken,
   getCachedYouTubeAccessToken,
+  getYouTubeTokenExpiresInMinutes,
   signInWithGoogleAndYouTube,
   signOutAccount,
   subscribeAuth,
@@ -118,13 +118,10 @@ function AppWorkspace() {
   const [isConnectingYouTube, setIsConnectingYouTube] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
-  const [importModalProfileId, setImportModalProfileId] = useState<string | null>(null);
   const [syncModalProfileId, setSyncModalProfileId] = useState<string | null>(null);
   const [editingVideo, setEditingVideo] = useState<ArchivedVideo | null>(null);
   const [pendingConfirmBatch, setPendingConfirmBatch] = useState<TransferCandidate[] | null>(null);
 
-  const [igLiveToken, setIgLiveToken] = useState('');
-  const [igSessionId, setIgSessionId] = useState('');
   const [igApifyToken, setIgApifyToken] = useState(() => {
     try {
       return window.localStorage.getItem('chroniclevault_apify_token') ?? '';
@@ -132,11 +129,7 @@ function AppWorkspace() {
       return '';
     }
   });
-  const [serverIgTokenConfigured, setServerIgTokenConfigured] = useState(false);
-  const [serverIgSessionConfigured, setServerIgSessionConfigured] = useState(false);
   const [serverApifyConfigured, setServerApifyConfigured] = useState(false);
-  const [browserSyncKey, setBrowserSyncKey] = useState<string | null>(null);
-  const lastBrowserSyncAtRef = useRef(0);
   const [liveReels, setLiveReels] = useState<LiveDiscoveredReel[]>([]);
   const [thumbBySourceId, setThumbBySourceId] = useState<Record<string, string>>({});
   const [isSyncingLive, setIsSyncingLive] = useState(false);
@@ -698,12 +691,6 @@ function AppWorkspace() {
     fetch('/api/instagram/status')
       .then((r) => r.json())
       .then((d) => {
-        if (typeof d?.serverTokenConfigured === 'boolean') {
-          setServerIgTokenConfigured(d.serverTokenConfigured);
-        }
-        if (typeof d?.serverSessionConfigured === 'boolean') {
-          setServerIgSessionConfigured(d.serverSessionConfigured);
-        }
         if (typeof d?.serverApifyConfigured === 'boolean') {
           setServerApifyConfigured(d.serverApifyConfigured);
         }
@@ -993,106 +980,6 @@ function AppWorkspace() {
     return { added, skippedDuplicates, missingMetadata };
   };
 
-  const ingestSyncedReelList = useCallback(
-    (
-      rawItems: Array<{
-        id: string;
-        username: string;
-        mediaUrl: string;
-        thumbnailUrl?: string;
-        caption?: string;
-        timestamp?: string;
-        permalink?: string;
-        mediaProductType?: string;
-      }>,
-      sourceLabel: string,
-    ): LiveDiscoveredReel[] => {
-      if (!userAccount) return [];
-      const knownSourceIds = new Set(videos.map((v) => v.sourceId));
-      const profileByLower = new Map(
-        profiles.map((p) => [p.username.toLowerCase(), p]),
-      );
-
-      const discovered: LiveDiscoveredReel[] = [];
-      const thumbEntries: Array<{ sourceId: string; thumbnailUrl?: string }> = [];
-      const countByUsername = new Map<string, number>();
-      const skippedByUsername = new Map<string, number>();
-
-      for (const item of rawItems) {
-        const cleanUser = String(item.username ?? '').replace(/^@+/, '').trim().toLowerCase();
-        const prof = profileByLower.get(cleanUser);
-        if (!prof || !item.id || !item.mediaUrl) continue;
-
-        const sourceId = `${prof.username}:ig:${item.id}`;
-        if (item.thumbnailUrl) {
-          thumbEntries.push({ sourceId, thumbnailUrl: item.thumbnailUrl });
-        }
-        if (knownSourceIds.has(sourceId)) {
-          skippedByUsername.set(prof.username, (skippedByUsername.get(prof.username) ?? 0) + 1);
-          continue;
-        }
-
-        const filename = `ig_${item.id}.mp4`;
-        const tsMs = item.timestamp ? Date.parse(item.timestamp) : Date.now();
-        const safeTsMs = Number.isNaN(tsMs) ? Date.now() : tsMs;
-        const isoDate = new Date(safeTsMs).toISOString();
-        const isShort = (item.mediaProductType || 'REELS') === 'REELS';
-
-        discovered.push({
-          id: `live_${prof.id}_${item.id}`,
-          profileId: prof.id,
-          profileUsername: prof.username,
-          sourceId,
-          mediaId: String(item.id),
-          mediaUrl: item.mediaUrl,
-          thumbnailUrl: item.thumbnailUrl,
-          permalink: item.permalink || '',
-          caption: item.caption || '',
-          originalUploadDate: isoDate,
-          originalTimestampMs: safeTsMs,
-          mediaProductType: item.mediaProductType || 'REELS',
-          youtubeTitle: formatYouTubeTitle(
-            item.caption || '',
-            filename,
-            isoDate,
-            prof.username,
-          ),
-          youtubeDescription: formatYouTubeDescription(
-            item.caption || '',
-            prof.username,
-            isoDate,
-            filename,
-            isShort,
-          ),
-          privacyStatus: userAccount.defaultPrivacy,
-          source: 'public_web',
-        });
-        countByUsername.set(prof.username, (countByUsername.get(prof.username) ?? 0) + 1);
-      }
-
-      discovered.sort(
-        (a, b) =>
-          a.originalTimestampMs - b.originalTimestampMs ||
-          a.mediaId.localeCompare(b.mediaId),
-      );
-
-      mergeThumbnails(thumbEntries);
-      setLiveReels(discovered);
-      setLiveSyncError(null);
-      const summaryParts = profiles.map((p) => {
-        const added = countByUsername.get(p.username) ?? 0;
-        const skipped = skippedByUsername.get(p.username) ?? 0;
-        return skipped > 0
-          ? `@${p.username}: ${added} new (${skipped} already uploaded/queued)`
-          : `@${p.username}: ${added} new`;
-      });
-      setLiveSyncNote(
-        `${sourceLabel} (${summaryParts.join(' · ')}) — already uploaded reels were automatically skipped.`,
-      );
-      return discovered;
-    },
-    [userAccount, videos, profiles, mergeThumbnails],
-  );
 
   useEffect(() => {
     if (!firebaseUser) return;
@@ -1118,79 +1005,6 @@ function AppWorkspace() {
     }
   }, [firebaseUser, thumbBySourceId]);
 
-  const handleArmBrowserSync = useCallback(async (): Promise<string | null> => {
-    try {
-      const res = await fetch('/api/instagram/sync-session', { method: 'POST' });
-      const data = (await res.json()) as { syncKey?: string };
-      if (!res.ok || !data.syncKey) return null;
-      lastBrowserSyncAtRef.current = 0;
-      setBrowserSyncKey(data.syncKey);
-      return data.syncKey;
-    } catch {
-      return null;
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!browserSyncKey) return;
-    const timer = window.setInterval(async () => {
-      try {
-        const res = await fetch(`/api/instagram/browser-sync/${browserSyncKey}`);
-        if (res.status === 404) {
-          setBrowserSyncKey(null);
-          return;
-        }
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          ready?: boolean;
-          syncedAt?: number;
-          videos?: Array<{
-            id: string;
-            username: string;
-            mediaUrl: string;
-            thumbnailUrl?: string;
-            caption?: string;
-            timestamp?: string;
-            permalink?: string;
-            mediaProductType?: string;
-          }>;
-        };
-        if (
-          data.ready &&
-          typeof data.syncedAt === 'number' &&
-          data.syncedAt > lastBrowserSyncAtRef.current
-        ) {
-          lastBrowserSyncAtRef.current = data.syncedAt;
-          ingestSyncedReelList(data.videos ?? [], 'Synced from your IG browser tab');
-        }
-      } catch {
-        // ignore transient poll error
-      }
-    }, 2500);
-
-    return () => window.clearInterval(timer);
-  }, [browserSyncKey, ingestSyncedReelList]);
-
-  const handleImportRawSyncPayload = useCallback(
-    (jsonText: string): { added: number; error?: string } => {
-      try {
-        const parsed = JSON.parse(jsonText);
-        const list = Array.isArray(parsed?.videos)
-          ? parsed.videos
-          : Array.isArray(parsed)
-            ? parsed
-            : null;
-        if (!list) {
-          return { added: 0, error: 'Expected JSON array or { "videos": [...] } payload.' };
-        }
-        const addedList = ingestSyncedReelList(list, 'Loaded from pasted IG sync');
-        return { added: addedList.length };
-      } catch {
-        return { added: 0, error: 'Invalid JSON text. Make sure you copied the full sync output.' };
-      }
-    },
-    [ingestSyncedReelList],
-  );
 
   const syncLiveInstagramProfiles = useCallback(async (limitPerChannel = 20): Promise<{
     freshReels: LiveDiscoveredReel[];
@@ -1209,8 +1023,6 @@ function AppWorkspace() {
     const thumbEntries: Array<{ sourceId: string; thumbnailUrl?: string }> = [];
     const errors: string[] = [];
     const perChannelSummaries: string[] = [];
-    const trimmedToken = igLiveToken.trim();
-    const trimmedSession = igSessionId.trim();
     const trimmedApify = igApifyToken.trim();
 
     for (const profile of profiles) {
@@ -1218,12 +1030,6 @@ function AppWorkspace() {
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
         };
-        if (trimmedToken) {
-          headers.Authorization = `Bearer ${trimmedToken}`;
-        }
-        if (trimmedSession) {
-          headers['x-ig-session-id'] = trimmedSession;
-        }
         if (trimmedApify) {
           headers['x-apify-token'] = trimmedApify;
         }
@@ -1350,7 +1156,7 @@ function AppWorkspace() {
     }
     setIsSyncingLive(false);
     return { freshReels: mergedReels, errors };
-  }, [userAccount, profiles, videos, liveReels, igLiveToken, igSessionId, igApifyToken, mergeThumbnails]);
+  }, [userAccount, profiles, videos, liveReels, igApifyToken, mergeThumbnails]);
 
   const candidateToPreviewItem = useCallback(
     (c: TransferCandidate): PreviewTransferItem => {
@@ -2258,6 +2064,21 @@ function AppWorkspace() {
     [],
   );
 
+  const uploadedTodayCount = useMemo(() => {
+    const todayKey = getLocalDateKey();
+    return sessions
+      .filter((s) => getLocalDateKey(new Date(s.createdAtMs)) === todayKey)
+      .reduce((acc, s) => acc + (s.successCount ?? 0), 0);
+  }, [sessions]);
+
+  const handleToggleSkipToday = useCallback(() => {
+    if (!firebaseUser) return;
+    const todayKey = getLocalDateKey();
+    const nextRunDate = lastAutoRunDate === todayKey ? '' : todayKey;
+    setLastAutoRunDate(nextRunDate);
+    persistScheduleMeta(firebaseUser.uid, scheduleMinute, nextRunDate);
+  }, [firebaseUser, lastAutoRunDate, scheduleMinute, persistScheduleMeta]);
+
   const handleChangeDailySchedule = useCallback(
     async (enabled: boolean, hour: number, minute: number) => {
       if (!firebaseUser || !userAccount) return;
@@ -2317,10 +2138,36 @@ function AppWorkspace() {
     }
   }, [firebaseUser, youtubeToken, videos, freshLiveReels]);
 
+  // Capture unexpected background errors cleanly so nothing fails silently
+  useEffect(() => {
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const msg =
+        reason instanceof Error
+          ? reason.message
+          : typeof reason === 'string'
+            ? reason
+            : '';
+      if (!msg) return;
+      if (
+        msg.includes('ResizeObserver') ||
+        msg.includes('WebSocket') ||
+        msg.includes('AbortError') ||
+        msg.includes('popup-closed-by-user')
+      ) {
+        return;
+      }
+      setTransferBannerError(msg);
+    };
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => window.removeEventListener('unhandledrejection', onUnhandledRejection);
+  }, []);
+
   useEffect(() => {
     if (!firebaseUser || !userAccount?.dailyScheduleEnabled) return;
     const checkSchedule = () => {
       if (
+        !navigator.onLine ||
         userAccount.isPaused ||
         isTransferring ||
         isSyncingLive ||
@@ -2330,7 +2177,7 @@ function AppWorkspace() {
         return;
       }
       const tok = youtubeToken ?? getCachedYouTubeAccessToken();
-      if (!tok || allEligibleCandidates.length === 0) return;
+      if (!tok) return;
 
       const now = new Date();
       const todayKey = getLocalDateKey(now);
@@ -2338,24 +2185,47 @@ function AppWorkspace() {
 
       const nowMinutes = now.getHours() * 60 + now.getMinutes();
       const targetMinutes = userAccount.dailyScheduleHour * 60 + scheduleMinute;
-      // Trigger within the scheduled minute onward (once per day)
-      if (nowMinutes >= targetMinutes) {
-        const batch = selectNextTransferBatch();
-        if (batch.length === 0) return;
+      if (nowMinutes < targetMinutes) return;
+
+      // Mark today's slot claimed right away so auto-sync/upload runs at most once/day
+      if (allEligibleCandidates.length === 0) {
+        if (!igApifyToken.trim() && !serverApifyConfigured) return;
         setLastAutoRunDate(todayKey);
         persistScheduleMeta(firebaseUser.uid, scheduleMinute, todayKey);
-        void addTransferLog(firebaseUser.uid, {
-          level: 'info',
-          eventType: 'auto_schedule_triggered',
-          message: `Auto-upload started for scheduled daily window (${String(userAccount.dailyScheduleHour).padStart(2, '0')}:${String(scheduleMinute).padStart(2, '0')})`,
-        });
-        void executeTransferBatch(batch, tok);
+        void (async () => {
+          const syncRes = await syncLiveInstagramProfiles(20);
+          if (syncRes.freshReels.length === 0) return;
+          const freshBatch = selectNextTransferBatch(syncRes.freshReels);
+          if (freshBatch.length === 0) return;
+          await addTransferLog(firebaseUser.uid, {
+            level: 'info',
+            eventType: 'auto_schedule_triggered',
+            message: `Auto-synced 20/ch and started daily upload (${String(userAccount.dailyScheduleHour).padStart(2, '0')}:${String(scheduleMinute).padStart(2, '0')})`,
+          });
+          await executeTransferBatch(freshBatch, tok);
+        })();
+        return;
       }
+
+      const batch = selectNextTransferBatch();
+      if (batch.length === 0) return;
+      setLastAutoRunDate(todayKey);
+      persistScheduleMeta(firebaseUser.uid, scheduleMinute, todayKey);
+      void addTransferLog(firebaseUser.uid, {
+        level: 'info',
+        eventType: 'auto_schedule_triggered',
+        message: `Auto-upload started for scheduled daily window (${String(userAccount.dailyScheduleHour).padStart(2, '0')}:${String(scheduleMinute).padStart(2, '0')})`,
+      });
+      void executeTransferBatch(batch, tok);
     };
 
     checkSchedule();
     const timer = window.setInterval(checkSchedule, 15_000);
-    return () => window.clearInterval(timer);
+    window.addEventListener('online', checkSchedule);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', checkSchedule);
+    };
   }, [
     firebaseUser,
     userAccount,
@@ -2363,11 +2233,14 @@ function AppWorkspace() {
     isSyncingLive,
     isConnectingYouTube,
     youtubeToken,
+    igApifyToken,
+    serverApifyConfigured,
     allEligibleCandidates.length,
     lastAutoRunDate,
     scheduleMinute,
     persistScheduleMeta,
     selectNextTransferBatch,
+    syncLiveInstagramProfiles,
   ]);
 
   if (isCheckingAuth || !firebaseUser) {
@@ -2382,7 +2255,7 @@ function AppWorkspace() {
   }
 
   return (
-    <div className="min-h-screen bg-[#090D16] text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-[#080C14] text-slate-100 flex flex-col">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -2416,6 +2289,7 @@ function AppWorkspace() {
                 storedHashSet={storedHashSet}
                 youtubeChannel={youtubeChannel}
                 hasYouTubeToken={Boolean(youtubeToken)}
+                youtubeTokenExpiresInMin={getYouTubeTokenExpiresInMinutes()}
                 isConnectingYouTube={isConnectingYouTube}
                 isReconcilingYouTube={isReconcilingYouTube}
                 youtubeSyncNotice={youtubeSyncNotice}
@@ -2467,11 +2341,13 @@ function AppWorkspace() {
                 onNavigateTab={(tab) => setActiveTab(tab)}
                 scheduleMinute={scheduleMinute}
                 lastAutoRunDate={lastAutoRunDate}
+                uploadedTodayCount={uploadedTodayCount}
                 timingAdvice={timingAdvice}
                 isAnalyzingTiming={isAnalyzingTiming}
                 onChangeDailySchedule={(enabled, hour, minute) => {
                   void handleChangeDailySchedule(enabled, hour, minute);
                 }}
+                onToggleSkipToday={handleToggleSkipToday}
                 onAnalyzeBestTime={() => {
                   void handleAnalyzeBestTime();
                 }}
@@ -2527,16 +2403,6 @@ function AppWorkspace() {
         />
       )}
 
-      {importModalProfileId !== null && userAccount && (
-        <ImportArchiveModal
-          profiles={profiles}
-          initialProfileId={importModalProfileId}
-          defaultPrivacy={userAccount.defaultPrivacy}
-          existingSourceIds={new Set(videos.map((v) => v.sourceId))}
-          onImportParsedVideos={handleImportParsedVideos}
-          onClose={() => setImportModalProfileId(null)}
-        />
-      )}
 
       {editingVideo && (
         <VideoEditorModal

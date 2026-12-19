@@ -97,6 +97,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [markingId, setMarkingId] = useState<string | null>(null);
+  const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
 
   const unifiedItems = useMemo<UnifiedQueueItem[]>(() => {
     const knownSourceIds = new Set(videos.map((v) => v.sourceId));
@@ -219,10 +220,10 @@ export const QueueView: React.FC<QueueViewProps> = ({
       </div>
 
       {/* Filters Toolbar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[#0F1623] border border-slate-800 rounded-2xl p-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[#0E1420] border border-slate-800/80 rounded-2xl p-4">
         <div className="flex flex-wrap items-center gap-3 min-w-0">
           {/* Profile Segmented Filter */}
-          <div className="flex items-center gap-1 p-1 bg-[#090D16] border border-slate-800 rounded-xl overflow-x-auto max-w-full">
+          <div className="flex items-center gap-1 p-1 bg-[#080C14] border border-slate-800 rounded-xl overflow-x-auto max-w-full">
             <button
               type="button"
               onClick={() => setProfileFilter('all')}
@@ -251,7 +252,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
           </div>
 
           {/* Status Segmented Filter */}
-          <div className="flex items-center gap-1 p-1 bg-[#090D16] border border-slate-800 rounded-xl overflow-x-auto max-w-full">
+          <div className="flex items-center gap-1 p-1 bg-[#080C14] border border-slate-800 rounded-xl overflow-x-auto max-w-full">
             {[
               { id: 'all', label: 'All' },
               { id: 'ready', label: 'Ready' },
@@ -288,15 +289,28 @@ export const QueueView: React.FC<QueueViewProps> = ({
       </div>
 
       {/* Queue List / Table */}
-      <div className="bg-[#0F1623] border border-slate-800 rounded-2xl overflow-hidden">
+      <div className="bg-[#0E1420] border border-slate-800/80 rounded-2xl overflow-hidden">
         {filtered.length === 0 ? (
           <div className="p-10 text-center space-y-3">
             <p className="text-sm font-medium text-slate-200">
               No reels match your current filter
             </p>
             <p className="text-xs text-slate-400 max-w-md mx-auto">
-              Tap Sync Reels to pull videos with your Apify API key or clear the search box above.
+              Sync fresh reels with your Apify key or reset the filters below.
             </p>
+            {(profileFilter !== 'all' || statusFilter !== 'all' || searchQuery.trim()) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileFilter('all');
+                  setStatusFilter('all');
+                  setSearchQuery('');
+                }}
+                className="min-h-[38px] px-4 py-1.5 text-xs font-medium text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors cursor-pointer"
+              >
+                Clear Filters
+              </button>
+            )}
           </div>
         ) : (
           <>
@@ -451,10 +465,11 @@ export const QueueView: React.FC<QueueViewProps> = ({
                   {filtered.map((item, idx) => {
                     const hasLocal = Boolean(item.fileHash && storedHashSet.has(item.fileHash));
                     const isUploaded = item.status === 'uploaded';
+                    const isExpanded = expandedRowId === item.id;
                     return (
                       <tr
                         key={item.id}
-                        className="hover:bg-slate-800/35 transition-colors"
+                        className="hover:bg-slate-800/35 transition-colors align-top"
                       >
                         <td className="py-3 px-4 font-mono text-slate-400 tabular-nums">
                           {idx + 1}
@@ -468,7 +483,11 @@ export const QueueView: React.FC<QueueViewProps> = ({
                           @{item.profileUsername}
                         </td>
                         <td className="py-3 px-4 max-w-md">
-                          <div className="flex items-center gap-3 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedRowId(isExpanded ? null : item.id)}
+                            className="flex items-start gap-3 min-w-0 w-full text-left cursor-pointer group focus-visible:outline-none"
+                          >
                             <VideoThumbnail
                               thumbnailUrl={item.thumbnailUrl}
                               youtubeVideoId={item.youtubeVideoId}
@@ -479,7 +498,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                               iconClassName="w-3.5 h-3.5 text-rose-400"
                             />
                             <div className="min-w-0">
-                              <p className="text-sm font-medium text-slate-100 truncate">
+                              <p className="text-sm font-medium text-slate-100 group-hover:text-white truncate">
                                 {item.youtubeTitle}
                               </p>
                               <p className="text-slate-400 truncate mt-0.5 tabular-nums">
@@ -487,14 +506,20 @@ export const QueueView: React.FC<QueueViewProps> = ({
                                   ? `${(item.fileSize / (1024 * 1024)).toFixed(1)} MB`
                                   : 'Synced via Apify'}
                                 {item.isShort ? ' · Shorts' : ''}
+                                {item.caption ? (isExpanded ? ' · Hide caption' : ' · View caption') : ''}
                               </p>
+                              {isExpanded && item.caption && (
+                                <p className="mt-2 text-xs text-slate-300 whitespace-pre-wrap leading-relaxed break-words bg-[#080C14] border border-slate-800/80 rounded-lg p-2.5">
+                                  {item.caption}
+                                </p>
+                              )}
                               {item.lastError && item.status === 'failed' && (
                                 <p className="text-rose-300 truncate mt-0.5">
                                   {item.lastError}
                                 </p>
                               )}
                             </div>
-                          </div>
+                          </button>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           {item.privacyStatus === 'public' ? (
